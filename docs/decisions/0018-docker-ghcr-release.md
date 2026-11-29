@@ -67,3 +67,5 @@
 - /api/health 恒 200 只做存活探针（降级判据读响应体，docs 明示）。
 
 **以后要改回来得动哪里**：换镜像仓库 → release.yml login/metadata 两处 + docs/08；加架构 → 矩阵 arch 列表 + runner 映射；单镜像化 → 新 ADR 取代 D1 + supervisord 层 + compose 收一服务；edge 镜像 → release.yml 加 main push 触发 + tag 策略；bind 卷缺省 → compose volumes 行 + docs 两坑注；智能体依赖清单调整 → server.Dockerfile venv 行 + docs/08 烘焙清单；provenance 开启 → build-push-action 参数 + manifest 合并适配；SIGTERM 原生支持 → backend shutdown_signal 加 unix 臂（届时 STOPSIGNAL 可回缺省）。
+
+**补记（2026-11-29）**：D4 里「首版取 0.1.x 是因为 P6-T4 连续 5 交易日实跑与微信真机冒烟未完」的前提**已到期**——微信真机冒烟 ✅ 2026-11-21（P6-T2），P6-T4 五日实跑 ✅ 2026-11-23→11-27（NAS 容器，无人值守一周同窗），MVP 成立。发布机制本身零变化（tag 驱动 + 三处版本守卫照旧），是否把版本线从 `0.1.x` 升为 `1.0.0` 登记 `07` C16 待拍板——不拍就继续按 `0.1.x` 递增，机制不受影响。
