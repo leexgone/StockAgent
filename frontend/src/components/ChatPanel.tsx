@@ -2,6 +2,7 @@ import { memo, useCallback, useEffect, useRef, useState } from "react";
 import Markdown, { type Components } from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { formatFileSize, MAX_FILE_BYTES, MAX_FILES, type FileMeta } from "../lib/fileAnnotations";
+import type { HistoryMarker } from "../lib/chatHydrate";
 
 /**
  * 子木会话面板 —— 真实 Agent SSE 线程（P2-T3 验证链路；P5-T2 起即 chat 屏的
@@ -28,13 +29,18 @@ type SseEvent =
   | { type: "turn_complete" }
   | { type: "error"; message: string };
 
+/**
+ * 线程条目。`key`（可选，档案条目必带）= React 稳定键 `a-{档案行 id}`：
+ * 「查看更早消息」前插整页时既有条目键不变，memo 的 EntryView 不整表 remount（B18）。
+ * live 条目由渲染处按出现序补号；思考段是瞬态展示态，不参与前插也不入档。
+ */
 type Entry =
-  | { kind: "user"; text: string; files?: FileMeta[] }
-  | { kind: "assistant"; text: string; done: boolean }
+  | { kind: "user"; text: string; files?: FileMeta[]; key?: string }
+  | { kind: "assistant"; text: string; done: boolean; key?: string }
   /** 思考段（R7）：closed=false 流式展开中，true=已折叠（头行可点开回看）；不持久化 */
-  | { kind: "thinking"; text: string; closed: boolean }
-  | { kind: "tool"; id: string; name: string; args: string; result?: { ok: boolean; content: string } }
-  | { kind: "notice"; level: "info" | "error"; text: string };
+  | { kind: "thinking"; text: string; closed: boolean; key?: string }
+  | { kind: "tool"; id: string; name: string; args: string; result?: { ok: boolean; content: string }; key?: string }
+  | { kind: "notice"; level: "info" | "error"; text: string; key?: string };
 
 /** 对外暴露条目形态（chatHydrate 的映射目标；导出类型不导出组件内部逻辑） */
 export type ChatEntry = Entry;
@@ -92,6 +98,21 @@ export interface ChatPanelProps {
    */
   initialEntries?: ChatEntry[];
   /**
+   * 会话线程顶部的档案标记（B18，三态见 `lib/chatHydrate.HistoryMarker`）：
+   * `"more"` = 还有更早一页 → 「查看更早消息」入口；`"end"` = 已翻到档案头 →
+   * muted「已加载全部历史」（2026-11-29 拍板：只标状态、不报条数，让「到底」可见
+   * 而非静默）；`"none"` = 档案未就绪或会话本空 → 什么都不显示（不猜、不空转）。
+   * 真值来自服务端 `has_more` + 已加载窗口，宿主经 `historyMarker()` 判定。
+   */
+  historyState?: HistoryMarker;
+  /** 向更早翻一页（宿主负责取数 + 前插 olderPage）；reject/失败自行 toast */
+  onLoadOlder?: () => Promise<void>;
+  /**
+   * 更早页前插（B18）：宿主翻页成功后把该页水合条目传入，nonce 变化即前插一次。
+   * 走前插而非整表重水合——档案窗口变长不该把进行中的 live 轮次冲掉。
+   */
+  olderPage?: { entries: ChatEntry[]; nonce: number };
+  /**
    * SSE `connected` 事件上抛（model/profile/工具面）——连接信息不进对话框，
    * 由宿主（ChatView）挂在「Agent 在线」徽章上作悬停 hint（docs/02 展示口径）。
    * 重连会再次触发，宿主覆盖即可。
@@ -118,7 +139,7 @@ function loadPersisted(key: string): Entry[] {
   }
 }
 
-export default function ChatPanel({ agentOnline, prefill, clearNonce, persistKey, initialEntries, onConnected }: ChatPanelProps) {
+export default function ChatPanel({ agentOnline, prefill, clearNonce, persistKey, initialEntries, onConnected, historyState, onLoadOlder, olderPage }: ChatPanelProps) {
   const [entries, setEntries] = useState<Entry[]>(() => (persistKey ? loadPersisted(persistKey) : []));
   const [conn, setConn] = useState<Conn>("connecting");
   const [pending, setPending] = useState<Pending>(null);
@@ -173,6 +194,20 @@ export default function ChatPanel({ agentOnline, prefill, clearNonce, persistKey
     setEntries(initialEntries);
   }, [initialEntries, entries, busy]);
 
+  // 更早档案页前插（B18）：nonce 变化即前插一次（同 prefill/clearNonce 的 nonce 约定）。
+  // 前插会让滚动容器长高，若不处理就被下面的自动置底 effect 拽回最新一条——先记下
+  // 「距底部距离」，置底 effect 见到它就改成保持该距离，用户留在原位继续向上读。
+  const keepFromBottom = useRef<number | null>(null);
+  const olderNonce = useRef(0);
+  useEffect(() => {
+    if (!olderPage || olderPage.nonce === olderNonce.current) return;
+    olderNonce.current = olderPage.nonce;
+    if (olderPage.entries.length === 0) return;
+    const el = logRef.current;
+    if (el) keepFromBottom.current = el.scrollHeight - el.scrollTop;
+    setEntries((prev) => [...olderPage.entries, ...prev]);
+  }, [olderPage]);
+
   // 清空会话
   useEffect(() => {
     if (clearNonce && clearNonce > 0) {
@@ -216,7 +251,15 @@ export default function ChatPanel({ agentOnline, prefill, clearNonce, persistKey
   //（2026-11-28 复盘：刷新回顶部的根因）。
   useEffect(() => {
     const el = logRef.current;
-    if (el) el.scrollTop = el.scrollHeight;
+    if (!el) return;
+    const keep = keepFromBottom.current;
+    if (keep !== null) {
+      // 前插更早页带来的一次性让位：保持「距底部距离」不变 = 视觉位置不动
+      keepFromBottom.current = null;
+      el.scrollTop = Math.max(0, el.scrollHeight - keep);
+      return;
+    }
+    el.scrollTop = el.scrollHeight;
   }, [entries, pending, agentOnline]);
 
   // 流式期间输入框虽不再上锁，但焦点可能被发送/取消按钮点击或页面操作夺走——
@@ -232,6 +275,24 @@ export default function ChatPanel({ agentOnline, prefill, clearNonce, persistKey
   useEffect(() => {
     if (agentOnline) inputRef.current?.focus();
   }, [agentOnline]);
+
+  /* ---------- 更早档案页（B18） ---------- */
+  /** 翻页在途态：宿主取数，面板只管按钮忙否与文案 */
+  const [olderBusy, setOlderBusy] = useState(false);
+  const loadOlder = async () => {
+    if (olderBusy) return;
+    setOlderBusy(true);
+    try {
+      await onLoadOlder?.();
+    } finally {
+      setOlderBusy(false);
+    }
+  };
+  // React key：档案条目带稳定键（a-{档案行 id}），live/旧缓存条目按出现序编号——
+  // 前插更早页时既有条目键不变，memo 的 EntryView 不因此整表 remount
+  //（与 2026-11-28 流式渲染三连修同一个瓶颈）。
+  let liveSeq = 0;
+  const rowKeys = entries.map((e) => e.key ?? `l${liveSeq++}`);
 
   /** 发送核心：手动提交与 send=1 深链自动发送共用（入口不同，链路与留痕完全一致）。
    *  ADR-0015：multipart/form-data（text + files），浏览器自设 boundary 不手设
@@ -378,13 +439,30 @@ export default function ChatPanel({ agentOnline, prefill, clearNonce, persistKey
       {agentOnline && (
         <>
           <div className="chat-log" ref={logRef} data-od-id="home-chat-log">
+            {historyState === "more" && (
+              <div className="chat-older" data-od-id="chat-older">
+                <button
+                  type="button"
+                  className="btn btn-sm btn-ghost"
+                  disabled={olderBusy}
+                  onClick={() => void loadOlder()}
+                >
+                  {olderBusy ? "正在取更早的…" : "查看更早消息"}
+                </button>
+              </div>
+            )}
+            {historyState === "end" && (
+              <p className="chat-history-end" data-od-id="chat-history-end">
+                已加载全部历史
+              </p>
+            )}
             {entries.length === 0 && (
               <p className="muted chat-empty">
                 输入消息开始对话；试试「今天行情如何」，或 /复盘 /盘前 /建议 /诊断。
               </p>
             )}
             {entries.map((entry, i) => (
-              <EntryView key={i} entry={entry} />
+              <EntryView key={rowKeys[i]} entry={entry} />
             ))}
             {pending && (
               <div className="chat-confirm" data-od-id="home-chat-confirm">

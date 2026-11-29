@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { hydrateEntries, type ChatMessageRow } from "./chatHydrate";
+import { hydrateEntries, historyMarker, type ChatMessageRow } from "./chatHydrate";
 
 function row(over: Partial<ChatMessageRow>): ChatMessageRow {
   return { id: 1, session: "web", role: "user", text: "", tool_json: null, ts: "2026-11-07 10:00", ...over };
@@ -12,8 +12,8 @@ describe("hydrateEntries（服务端档案 → 展示条目，T4）", () => {
       row({ id: 2, role: "assistant", text: "结论：1437.00" }),
     ]);
     expect(out).toEqual([
-      { kind: "user", text: "茅台什么价" },
-      { kind: "assistant", text: "结论：1437.00", done: true },
+      { kind: "user", text: "茅台什么价", key: "a-1" },
+      { kind: "assistant", text: "结论：1437.00", done: true, key: "a-2" },
     ]);
   });
 
@@ -31,9 +31,24 @@ describe("hydrateEntries（服务端档案 → 展示条目，T4）", () => {
         id: "hist-7",
         name: "get_quote",
         args: '{"codes":["sh600519"]}',
+        key: "a-7",
         result: { ok: true, content: '{"sh600519":{"price":1437.0}}' },
       },
     ]);
+  });
+
+  it("每条带稳定 React 键 a-{行 id}（B18 前插不整表 remount）", () => {
+    const out = hydrateEntries([
+      row({ id: 41, role: "user", text: "a" }),
+      row({ id: 42, role: "assistant", text: "b" }),
+      row({ id: 43, role: "tool", tool_json: '{"name":"x","arguments":"","result":"ok","is_error":false}' }),
+      row({ id: 44, role: "thinking" as ChatMessageRow["role"], text: "未知角色" }),
+    ]);
+    expect(out.map((e) => e.key)).toEqual(["a-41", "a-42", "a-43", "a-44"]);
+    // 更早页前插后键仍唯一（翻页去重之外再加一道保险）
+    const older = hydrateEntries([row({ id: 40, role: "user", text: "更早的一条" })]);
+    const keys = [...older, ...out].map((e) => e.key);
+    expect(new Set(keys).size).toBe(keys.length);
   });
 
   it("轮末兜底行（result=null）如实展示「无结果」，错误行 ok:false", () => {
@@ -63,5 +78,28 @@ describe("hydrateEntries（服务端档案 → 展示条目，T4）", () => {
       row({ id: 3, role: "assistant", text: "b" }),
     ]);
     expect(out.map((e) => e.kind)).toEqual(["user", "tool", "assistant"]);
+  });
+});
+
+describe("historyMarker（线程顶部三态，B18 到底标记）", () => {
+  const rows = (n: number) => Array.from({ length: n }, (_, i) => row({ id: i + 1, role: "assistant" }));
+
+  it("服务端不可达 / 未回（rows=null）不宣称任何历史状态", () => {
+    expect(historyMarker(null, false)).toBe("none");
+    expect(historyMarker(null, true)).toBe("none"); // 脏 has_more 也不认
+  });
+
+  it("空档案 = none（新会话没有「更早」可言，也不给空转入口）", () => {
+    expect(historyMarker([], false)).toBe("none");
+    expect(historyMarker([], true)).toBe("none");
+  });
+
+  it("有历史且服务端报 has_more → more（给翻页入口）", () => {
+    expect(historyMarker(rows(100), true)).toBe("more");
+  });
+
+  it("有历史且已到底 → end（muted「已加载全部历史」，不报条数）", () => {
+    expect(historyMarker(rows(54), false)).toBe("end");
+    expect(historyMarker(rows(200), false)).toBe("end");
   });
 });

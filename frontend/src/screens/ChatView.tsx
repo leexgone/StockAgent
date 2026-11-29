@@ -1,13 +1,13 @@
 import { useEffect, useMemo, useState } from "react";
 import { useSearchParams } from "react-router-dom";
 import { api, apiErrorMessage } from "../api/client";
-import ChatPanel from "../components/ChatPanel";
+import ChatPanel, { type ChatEntry } from "../components/ChatPanel";
 import { clockView, marketClock } from "../lib/clock";
 import { fixed, money } from "../lib/format";
 import { channelLabel, pushKindLabel } from "../lib/pushKind";
 import { useAlerts } from "../store/alerts";
 import { useChatHistory } from "../store/chatHistory";
-import { hydrateEntries } from "../lib/chatHydrate";
+import { hydrateEntries, historyMarker } from "../lib/chatHydrate";
 import { useHealth } from "../store/health";
 import { useMarket } from "../store/market";
 import { usePortfolio } from "../store/portfolio";
@@ -54,6 +54,9 @@ export default function ChatView({ now }: { now: Date }) {
   const [clearNonce, setClearNonce] = useState(0);
   // 服务端档案水合（T4）：rows=null（未取到/不可达）时传 undefined → ChatPanel 维持本地缓存展示
   const historyRows = useChatHistory((s) => s.rows);
+  const historyHasMore = useChatHistory((s) => s.hasMore);
+  // 线程顶部标记（B18）：more = 还有更早一页；end = 已翻到档案头标「已加载全部历史」
+  const historyState = historyMarker(historyRows, historyHasMore);
   const initialEntries = useMemo(
     () => (historyRows ? hydrateEntries(historyRows) : undefined),
     [historyRows],
@@ -61,6 +64,18 @@ export default function ChatView({ now }: { now: Date }) {
   useEffect(() => {
     void useChatHistory.getState().load();
   }, []);
+  // 更早档案页（B18）：首屏只水合最近一页（工具行的 tool_json 是大头），
+  // 更早的按 before_id 游标向上翻——取到的那页前插进线程，窗口单调变长。
+  const [olderPage, setOlderPage] = useState<{ entries: ChatEntry[]; nonce: number }>({ entries: [], nonce: 0 });
+  const loadOlder = async () => {
+    const added = await useChatHistory.getState().loadOlder();
+    if (added === null) {
+      toast(`读取更早会话档案失败（${useChatHistory.getState().error ?? "未知原因"}）`);
+      return;
+    }
+    if (added.length === 0) return; // 到底了：服务端 has_more 已把入口收起，这里不空转
+    setOlderPage((p) => ({ entries: hydrateEntries(added), nonce: p.nonce + 1 }));
+  };
   // SSE connected 事件的连接信息（model/profile/工具面）：挂「Agent 在线」徽章悬停 hint，
   // 不进对话框（docs/02 chat 展示口径，2026-11-03 拍板）
   const [agentInfo, setAgentInfo] = useState<{ model: string; profile: string; tools: string[] } | null>(null);
@@ -117,6 +132,8 @@ export default function ChatView({ now }: { now: Date }) {
   const handleClear = async () => {
     const ok = await useChatHistory.getState().reset();
     if (ok) {
+      // 翻页批次随档案一起作废（nonce 递增 + 清空内容：面板不会把已删的行再前插一次）
+      setOlderPage((p) => ({ entries: [], nonce: p.nonce + 1 }));
       setClearNonce((n) => n + 1);
       toast("会话已清空：服务端档案与 Agent 记忆一并清除");
     } else {
@@ -167,7 +184,7 @@ export default function ChatView({ now }: { now: Date }) {
       <div className="chat-layout">
         {/* 左：线程（真实 Agent SSE，ChatPanel 自带 card 外壳，不嵌套）+ 建议问题沉底 */}
         <div className="chat-thread-col" data-od-id="chat-thread-col">
-          <ChatPanel agentOnline={agentOnline} prefill={prefill} clearNonce={clearNonce} persistKey="zimu:chat:me" initialEntries={initialEntries} onConnected={setAgentInfo} />
+          <ChatPanel agentOnline={agentOnline} prefill={prefill} clearNonce={clearNonce} persistKey="zimu:chat:me" initialEntries={initialEntries} historyState={historyState} onLoadOlder={loadOlder} olderPage={olderPage} onConnected={setAgentInfo} />
           <section className="card" data-od-id="chat-suggest-card" style={{ padding: 0 }}>
             <div className="suggest" id="suggest">
               {SUGGESTIONS.map((s) => (

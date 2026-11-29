@@ -45,6 +45,29 @@
 
 .chat-empty { font-size: 13px; }
 
+/* 「查看更早消息」（B18）：会话档案首屏只水合最近一页，更早的按需向上翻。
+   放在滚动容器内的首位——只有滚到顶才摸得到，不会在最新一条底下诱骗点击；
+   取到后保持原可视位置（ChatPanel 记「距底部距离」），读过的内容不跳走。 */
+.chat-older {
+  justify-self: center;
+  padding: 2px 0 4px;
+}
+.chat-older .btn {
+  font-size: 12px;
+  color: var(--muted);
+}
+.chat-older .btn:hover:not(:disabled) { color: var(--fg-2); }
+
+/* 「已加载全部历史」（B18 到底标记，2026-11-29 拍板）：只标状态不报条数——
+   条数对使用没有意义，但「确实没有更早的了」得可见，不能静默。与翻页入口互斥。 */
+.chat-history-end {
+  justify-self: center;
+  margin: 0;
+  padding: 2px 0 4px;
+  font-size: 11.5px;
+  color: var(--muted);
+}
+
 /* 对话流对齐口径：用户气泡居右、助手气泡居左（IM 惯例）。对齐施加在
    .chat-user-wrap（.chat-log 的 grid 直接子项）上——ADR-0015 套这层后，
    旧 .chat-user 的 justify-self 已不生效（flex 子项忽略它），气泡曾因此回落左侧。 */
