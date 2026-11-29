@@ -125,7 +125,10 @@ Web 通道会话的生产数据边界（IM 通道会话历史归 robit 自持库
   **工具轨迹不回灌**（行情/持仓陈旧数字不进模型上下文，03「派生数字现算」）；
   `GET /api/chat/history?limit=&before_id=`（升序 + 游标翻页，不依赖 agent
   在线）、`POST /api/chat/reset`（清档案 + 通知 agent 清内存 + push_log 留痕，
-  离线档案照常清、如实记 `ok=false`）。
+  离线档案照常清、如实记 `ok=false`）。**前端消费形态（B18，2026-11-29）**：
+  进屏只水合最近一页（`limit=100` = 后端缺省），更早的按 `before_id` 向上翻页前插，
+  `has_more` 驱动「查看更早消息」入口——档案体积大头是 tool 行的 `tool_json`，
+  不做全量拉取；`tool_json` 本身不截断落库（档案完整性语义不变）。
 - **丢帧如实**：档案 recorder 落后（broadcast Lagged）时当轮 assistant 尾部
   标注「（事件流丢帧，档案不完整）」——宁可标注，不静默缺字。
 
@@ -275,6 +278,23 @@ HTTP 调用。要点：
   仅补空串 `sector`（股票查 `/sector_map`、ETF=基金/转债=转债），手工非空值不覆盖、
   不写 `holding_edits`；映射失败仅跳过股票补全不阻断行情回写。回写后组合数字一律
   重新过 `zimu-domain::recalc`（服务端 `recalc()` 等价链，03 §5 口径）。
+
+### 前端批量取日线的并发闸门（B17，2026-11-29）
+
+`GET /api/market/kline/{symbol}` 是**按标的**的端点，dashboard（基准 + 每只持仓 spark）
+与 diagnosis（基准 + 每只持仓 σᵢ）进屏各要发十几个。侧车是单进程且限频/熔断状态在
+进程内（P4-T3 设计前提），恰逢 `refresh_quotes` 全量爬取（实测 37s）时齐发请求排队
+打满服务端 10s 行情探针超时 → 整屏 503。口径：
+
+- **前端分批池**：`frontend/src/store/kline.ts` 的 `loadMany(targets, {force, concurrency})`
+  是批量取日线的唯一入口（并发上限 `KLINE_CONCURRENCY = 4`，固定 lane、队列顺序即发起
+  顺序、**基准排队列首位**）；单标的取数仍用 `load`/`reload`（analysis K 线卡）。
+  组件内不得 `Promise.all` 各自 `load()`。
+- **不做服务端信号量**：只会把超时变成排队，问题没消失只是挪位置。
+- **不做侧车多 worker**：限频器与熔断器是进程内状态，多 worker = 上游 QPS 成倍放大，
+  个人工具吃封禁风险。
+- 未到数的标的按「降级如实」空缺（σᵢ / 迷你走势画 `—`），旧缓存宁旧不假——与 §
+  适配器错误三分类同一条纪律。
 
 ## 附录 C · REST API 机器可读契约（P4-T5，2026-10-28）
 
