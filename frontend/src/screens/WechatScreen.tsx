@@ -15,8 +15,9 @@ import { useUi } from "../store/ui";
  * 无操作、不承担真值留档，推送真实形态以 log 卡 push_log 原样 detail 为准）：
  * - channel：QQ / 微信 / Web 三行状态**只读**（启用开关在服务器配置文件，拍板⑤⑥；
  *   online 与 enabled 区分「离线」与「未启用」，ADR-0017 D6）；无 switch、无「测一下」。
- * - push：**待启动态**——「当前生效（绑定即推）」如实列两条真实推送；订阅管理
- *   （6 类/时段/静音）另案 C15，禁用占位、不枚举六类标签（词汇冲突未决）。
+ * - push：**固定规则**——如实列三条真实推送（预警 / 15:05 盘后数字摘要 / 手动问答转发）。
+ *   订阅体系（6 类/时段/静音）2026-11-29 拍板**不做**（C15 关闭，功能已够）：无开关、
+ *   无占位控件，减少推送的正路是调止损止盈或移除标的（03 §12 判定序 + 同日同类去重）。
  * - config：iLink Bot 脱敏只读（凭据只在服务器 state 文件，界面不显示任何 token）。
  * - bind：**通道无关白名单管理（QQ 同样受益）**——待绑定会话自动列出（D3 补记：
  *   未绑定来消息入观察队列，一键绑定，不用抄日志）+ 绑定/解绑（两步确认弹窗）/
@@ -204,49 +205,40 @@ export default function WechatScreen() {
             </div>
           </section>
 
-          {/* ---------- 推送订阅（待启动态，C15 另案） ---------- */}
+          {/* ---------- 推送（固定规则，2026-11-29 C15 拍板不做订阅体系） ---------- */}
           <section className="card" data-od-id="wx-push-card">
             <div className="card-head">
               <div>
-                <div className="card-title">推送订阅</div>
+                <div className="card-title">推送</div>
                 <div className="card-sub">推什么、什么时候推</div>
               </div>
-              <div className="head-actions"><span className="pill plain">订阅管理待启用</span></div>
+              <div className="head-actions"><span className="pill plain">固定规则 · 无订阅过滤</span></div>
             </div>
             <div className="card-body" style={{ paddingTop: 10 }}>
-              <div className="hint" style={{ margin: "0 0 8px" }}>当前生效（绑定即推，无订阅过滤）：</div>
+              <div className="hint" style={{ margin: "0 0 8px" }}>当前生效：</div>
               <div className="switch-row" style={{ padding: "10px 0" }}>
                 <div style={{ flex: 1 }}>
                   <div className="t">预警推送</div>
                   <div className="d">03 §12 判定序触发（涨跌停、放量、强赎、止盈止损等），即推绑定的微信/QQ 会话，同日同类去重。</div>
                 </div>
               </div>
-              <div className="switch-row" style={{ padding: "10px 0", borderBottom: 0 }}>
+              <div className="switch-row" style={{ padding: "10px 0" }}>
                 <div style={{ flex: 1 }}>
                   <div className="t">盘后数字摘要</div>
                   <div className="d">15:05 equity_snapshots 落库原值推送绑定会话；复盘正文留在 Web 会话。</div>
                 </div>
               </div>
+              <div className="switch-row" style={{ padding: "10px 0", borderBottom: 0 }}>
+                <div style={{ flex: 1 }}>
+                  <div className="t">问答转发（手动）</div>
+                  <div className="d">智能问答页「把最后一条推送给我」——取档案最后一条已归档回答转发到绑定会话（03 §12）。</div>
+                </div>
+              </div>
             </div>
             <div className="card-body" style={{ borderTop: "1px solid var(--border)" }}>
-              <div className="hint" style={{ margin: "0 0 10px" }}>
-                订阅管理（6 类订阅 / 推送时段 / 静音标的）另案落地（C15：词汇对齐 + schema v5 + 03 口径定稿）——以下为占位，暂不可配。
-              </div>
-              <div className="grid g-2" style={{ gap: "0 14px" }}>
-                <div className="field" style={{ margin: 0 }}>
-                  <label htmlFor="wx-t-from">推送时段 · 开始</label>
-                  <input className="input" type="time" id="wx-t-from" defaultValue="08:30" disabled />
-                </div>
-                <div className="field" style={{ margin: 0 }}>
-                  <label htmlFor="wx-t-to">推送时段 · 结束</label>
-                  <input className="input" type="time" id="wx-t-to" defaultValue="21:00" disabled />
-                </div>
-              </div>
-              <div className="field" style={{ margin: "16px 0 0" }}>
-                <label htmlFor="wx-quiet">静音标的（可多选）</label>
-                <select className="select" id="wx-quiet" multiple size={3} disabled>
-                  <option>待启用 · 订阅体系落地后可选</option>
-                </select>
+              <div className="hint" style={{ margin: 0 }}>
+                不做逐类订阅：推送面就是上面这三条，没有开关、没有时段、没有静音标的——绑定即推，解绑即止。
+                想少收某类预警，请在持仓侧调整止损/止盈或移除标的（判定按 03 §12，同日同类去重）。
               </div>
             </div>
           </section>

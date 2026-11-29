@@ -32,7 +32,7 @@
 - **analysis**：持仓范围为空时隐藏结果、显示引导卡；可切「自选」看观察类结论形态。
 - **chat**：空态专属欢迎消息与「第一笔怎么录入 / 今天该做什么」问答；会话历史按模式分键。
 - **diagnosis**：指标不以 0 冒充「安全」，KPI/曲线/清单/分区间表全部为说明态。
-- **wechat**：五卡不报错——通道状态如实显示未启用/离线、绑定卡空态引导、push 卡待启动态（订阅体系 C15 另案）、推送日志空态（原「推送长这样」预览卡与页头测试推送按钮 2026-11-28 移除，推送真实形态以 push_log detail 原样为准）。
+- **wechat**：五卡不报错——通道状态如实显示未启用/离线、绑定卡空态引导、push 卡三条固定规则（订阅体系 2026-11-29 拍板不做，C15 已关闭）、推送日志空态（原「推送长这样」预览卡与页头测试推送按钮 2026-11-28 移除，推送真实形态以 push_log detail 原样为准）。
 
 ## index.html — 工作台
 
@@ -219,7 +219,7 @@ generate-advice 技能约定：持仓内裸代码、非持仓带 sh/sz 前缀；
 | 模块 | 生产形态 | 数据依赖 |
 |---|---|---|
 | `wx-channel-card` | QQ / 微信 / Web 三行状态**只读**（在线=ok 绿 / 离线=warn / 未启用=plain，头徽章 N/3 在线）；无 switch、无逐通道「测一下」。启用开关在服务器配置文件 `[zimu.channels]`，界面只读展示（ADR-0011 拍板⑤⑥） | `health.qq_online/wechat_online/agent_online` + `qq_enabled/wechat_enabled`（启动时开关快照，区分「未启用」与「离线」） |
-| `wx-push-card` | **待启动态**：上段「当前生效（绑定即推）」如实列两条真实推送（预警推送 / 15:05 盘后数字摘要，无开关）；下段订阅管理禁用占位 + 另案 banner。6 类订阅 + 时段 + 静音落库 = **C15 另案**（先对齐 vision/原型词汇，再 schema v5 + 03 口径）；**不枚举六类标签**（词汇冲突未决，渲染任一即提前站队） | 静态 + push kind 词汇 |
+| `wx-push-card` | 三条**固定规则**推送如实列出：预警推送（`03` §12 判定序 + 同日同类去重）/ 15:05 盘后数字摘要（`equity_snapshots` 原值）/ 手动问答转发（chat 屏按钮，`chat_push`）。头标 pill「固定规则 · 无订阅过滤」，底部一句说明**不做逐类订阅**（2026-11-29 拍板 C15 关闭：无开关、无时段、无静音标的，绑定即推解绑即止；要少收某类预警走持仓侧调止损止盈或移除标的）。**原 6 类订阅 + 时段 + 静音的禁用占位控件已移除**（占位即暗示将来会有 = 虚假承诺） | 静态 + push kind 词汇 |
 | `wx-config-card` | **iLink Bot 脱敏只读**（服务号 AppID/Token/Webhook 文案全废，ADR-0011 拍板⑤兑现）：渠道形态 / 凭据位置（bot_token 存服务器 `backend/.robit/wechat-state.json`，CLI 扫码换取，**界面不显示任何 token 值**）/ 登录命令 + 停服约定 / 出站长轮询无需公网回调 / 在线状态行。**零输入框、零 localStorage** | health + 静态文案 |
 | `wx-bind-card` | **通道无关白名单管理（QQ 同样受益）**：**待绑定会话自动列出**（D3 补记：未绑定来消息被 BoundOnly 丢弃时入观察队列——channel 徽章 + chat_id + 来消息次数/最近时刻/消息摘录 ≤40 字 + 一键「绑定」按钮，kind 由 chat_id 前缀推断；绑定成功即移出队列；内存态重启清零，「刷新」按钮 + 60s 轮询）。**该区可折叠（含下方手工表单与说明文字整块）**（2026-11-28）：无待绑定项默认收缩成标题行 + 一行摘要（`pending-collapsed`），有新会话进来（pending 计数增长，含首载异步到达）自动展开；用户手动开合由 `pendingOpen` 控制、不因轮询复位；展开态 chevron 标题按钮 `pending-toggle`（`aria-expanded`/`aria-controls` 指向 `#pending-list`）；收缩态标题行仍示计数 pill 与「刷新」按钮；活跃绑定列表**不随折叠**；活跃绑定列表（channel 徽章 + chat_id mono + kind + label + bound_at）+ 行内解绑**两步确认弹窗**（Esc/scrim 可关，danger）；手工新增表单兜底（channel 选 qq/wechat、**选 wechat 时 kind 锁死 private**——微信仅 1:1、label 可选；服务端日志仍留 chat_id 案底）。**观察自动化、授权仍人工**：入列 ≠ 放行，绑定点击是主人明示动作（fail-closed 不变）。**扫码不上 Web**（robit 无非交互式登录 API；登录 = 部署侧 `robit-wechat login`，停服约定见 backend/README）。**chat_id 展示脱敏**（2026-11-17 增补）：活跃绑定与待绑定两列表默认掩码（`lib/maskChatId`——保留 private:/group: 前缀与 @domain，纯数字留前 2 后 2、ilink id 留前 4，中段 ****，≤4 字符全掩），逐行「查看/收起」切换（组件态，离屏复位回掩码）；动作 toast 同掩码；掩码只是展示层投影，API/store 与绑定请求仍用完整 chat_id | bindings store（`/api/channel_bindings` GET/POST/DELETE + `/api/channel_bindings/pending` GET，`channel_bindings` 表 + 内存观察队列） |
 | ~~`wx-preview-card`~~ | **已移除（2026-11-28）**「推送长这样」样例卡——纯展示无操作、不承担真值留档；推送真实形态以 `wx-log-card` 的 push_log detail 原样为准（分段/长度守卫语义注记仍在 log 卡与 03 §12） | — |
@@ -229,4 +229,4 @@ generate-advice 技能约定：持仓内裸代码、非持仓带 sh/sz 前缀；
 
 IM 会话命令面（robit 自持，非本子木界面；ADR-0022，2026-11-24）：绑定会话里自然语言创建计划任务（提醒/周期，`schedule_*` 工具，**仅 IM 生效**）+ `/schedule [list|pause|resume|delete <id前缀>]` 直管（robit 0.7.0 M1）；口径见 03 §12 计划任务小节。Web 侧 `schedule_*` 如实报不可用（robit 0.8.0 已发布 M2 Web 接线件，子木不消费，ADR-0022 补记）。技能触发词（/复盘 /盘前 /建议 /诊断）在绑定会话同样生效——能力面渠道无关（ADR-0011「嘴不同手相同」），Web 诊断屏「生成诊断报告」深链与 IM 直接说 `/诊断` 走同一技能（P7-T10）。
 
-**原型语义作废清单**（`design/wechat.html` 冻结参照，生产不实现）：主通道失败自动改备用重试一次（生产推送失败不自动重试，ADR-0011）、服务号参数输入与校验、演示二维码 + TTL 换码（登录 = 部署侧 CLI 扫码）、浏览器桌面通知备用通道、推送卡片按钮（微信纯文本）、「推送内容包含具体价格」开关与 6 类订阅开关（C15 另案）。原型 `localStorage['zimu:wechat:v2']` 状态键不入生产（绑定落 zimu.db、订阅待 C15、屏无本地状态）。密钥类字段永远不进仓库（`.gitignore` 已覆盖 `.env`/`secrets.*`；`wechat-state.json` 含凭据已被 `**/.robit/*` 覆盖，不加豁免）。
+**原型语义作废清单**（`design/wechat.html` 冻结参照，生产不实现）：主通道失败自动改备用重试一次（生产推送失败不自动重试，ADR-0011）、服务号参数输入与校验、演示二维码 + TTL 换码（登录 = 部署侧 CLI 扫码）、浏览器桌面通知备用通道、推送卡片按钮（微信纯文本）、「推送内容包含具体价格」开关与 6 类订阅开关（**C15 已关闭：2026-11-29 拍板不做订阅体系**）。原型 `localStorage['zimu:wechat:v2']` 状态键不入生产（绑定落 zimu.db、订阅体系不做、屏无本地状态）。密钥类字段永远不进仓库（`.gitignore` 已覆盖 `.env`/`secrets.*`；`wechat-state.json` 含凭据已被 `**/.robit/*` 覆盖，不加豁免）。
