@@ -19,7 +19,7 @@ import { alignBench } from "../lib/bench";
 import { dirClass, fixed, fmt, money, pct } from "../lib/format";
 import { symbolOf } from "../lib/kind";
 import { useEquity } from "../store/equity";
-import { klineKey, useKline } from "../store/kline";
+import { klineKey, useKline, type KlineTarget } from "../store/kline";
 import { usePortfolio, type PortfolioView } from "../store/portfolio";
 import { useUi } from "../store/ui";
 
@@ -87,19 +87,18 @@ export default function DiagnosisScreen() {
   const holdings = view?.holdings ?? [];
   const isEmpty = view !== null && holdings.length === 0;
 
-  /* ---------- kline：基准 + 各持仓（σᵢ 用） ---------- */
+  /* ---------- kline：基准 + 各持仓（σᵢ 用）----------
+     fan-out 走分批池（B17）：一次进屏十几个 kline 齐发会撞 refresh_quotes 的
+     全量爬取、排队打满 10s 探针超时满屏 503。队列首位 = 基准（bench_* 系数依赖它，
+     先出数先可用），其余按持仓顺序补发。 */
   const benchStart = equityRows.length > 0 ? equityRows[0].date : null;
   const benchQ = useMemo(() => (benchStart ? { start: benchStart, withToday: true } : null), [benchStart]);
   const holdSymsKey = holdings.map((h) => symbolOf(h.mkt, h.code)).filter((s): s is string => s !== null).join(",");
   useEffect(() => {
-    if (benchQ) {
-      if (refreshTick === 0) void useKline.getState().load(BENCH_SYMBOL, benchQ);
-      else void useKline.getState().reload(BENCH_SYMBOL, benchQ);
-    }
-    for (const sym of holdSymsKey.split(",").filter(Boolean)) {
-      if (refreshTick === 0) void useKline.getState().load(sym, SPARK_Q);
-      else void useKline.getState().reload(sym, SPARK_Q);
-    }
+    const targets: KlineTarget[] = [];
+    if (benchQ) targets.push({ symbol: BENCH_SYMBOL, q: benchQ });
+    for (const sym of holdSymsKey.split(",").filter(Boolean)) targets.push({ symbol: sym, q: SPARK_Q });
+    if (targets.length) void useKline.getState().loadMany(targets, { force: refreshTick > 0 });
   }, [benchQ, holdSymsKey, refreshTick]);
 
   const benchKey = benchQ ? klineKey(BENCH_SYMBOL, benchQ) : null;

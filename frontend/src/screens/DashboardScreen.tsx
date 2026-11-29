@@ -14,7 +14,7 @@ import { KIND_LABEL, symbolOf } from "../lib/kind";
 import { useAdvice } from "../store/advice";
 import { useAlerts } from "../store/alerts";
 import { useEquity } from "../store/equity";
-import { klineKey, useKline } from "../store/kline";
+import { klineKey, useKline, type KlineTarget } from "../store/kline";
 import { useMarket } from "../store/market";
 import { usePortfolio, type PortfolioView } from "../store/portfolio";
 import { usePushLog } from "../store/push_log";
@@ -103,29 +103,24 @@ export default function DashboardScreen({ now }: { now: Date }) {
     if (refreshTick > 0) void useWatchlist.getState().loadQuotes();
   }, [refreshTick]);
 
-  // 基准日线：窗口起点 = 最早快照日（覆盖净值序列全range）；无快照不拉
+  // 基准 + 持仓 spark 日线：一次进屏的 fan-out 走分批池（B17，并发上限 4），
+  // 队列首位 = 基准——净值曲线的跑赢/跑输与 bench_* 依赖它，先出数先可用。
+  // 缓存命中不重复请求（60s 轮询换 view 引用也不放大 sidecar 调用）。
   const benchStart = equityRows.length > 0 ? equityRows[0].date : null;
   const benchQ = useMemo(
     () => (benchStart ? { start: benchStart, withToday: true } : null),
     [benchStart],
   );
-  useEffect(() => {
-    if (!benchQ) return;
-    if (refreshTick === 0) void useKline.getState().load(BENCH_SYMBOL, benchQ);
-    else void useKline.getState().reload(BENCH_SYMBOL, benchQ);
-  }, [benchQ, refreshTick]);
-
-  // 持仓 spark 日线：缓存命中不重复请求（60s 轮询换 view 引用也不放大调用）
   const holdSymsKey = holdings
     .map((h) => symbolOf(h.mkt, h.code))
     .filter((s): s is string => s !== null)
     .join(",");
   useEffect(() => {
-    for (const sym of holdSymsKey.split(",").filter(Boolean)) {
-      if (refreshTick === 0) void useKline.getState().load(sym, SPARK_Q);
-      else void useKline.getState().reload(sym, SPARK_Q);
-    }
-  }, [holdSymsKey, refreshTick]);
+    const targets: KlineTarget[] = [];
+    if (benchQ) targets.push({ symbol: BENCH_SYMBOL, q: benchQ });
+    for (const sym of holdSymsKey.split(",").filter(Boolean)) targets.push({ symbol: sym, q: SPARK_Q });
+    if (targets.length) void useKline.getState().loadMany(targets, { force: refreshTick > 0 });
+  }, [benchQ, holdSymsKey, refreshTick]);
 
   const benchKey = benchQ ? klineKey(BENCH_SYMBOL, benchQ) : null;
   const benchBars = useKline((s) => (benchKey ? s.series[benchKey] : undefined));
