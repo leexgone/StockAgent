@@ -22,8 +22,11 @@ pub struct LimitPctOutput {
 /// 涨跌幅比例（03 §2 表）：股票按代码前缀（沪深主板 10 / ST 5、创业板与科创板 20，
 /// 二者无 ST 制度，`st` 被忽略），转债（11/12 开头）一律 20；ETF 无法由代码推断
 /// （159915 创业板 ETF ±20% 与 159919 沪深300ETF ±10% 同前缀）→ None，由行情源/
-/// 数据层显式配置；北交所（±30%）超出产品范围 → None。ST 识别依赖行情字段
-/// （P4 填充），不做名称字符串猜测。
+/// 数据层显式配置。北交所（`8`/`4`/`920` 号段）±30%，风险警示亦 30%（`st` 被忽略，
+/// 2026-08-31《北交所交易规则》风险警示专章）——ADR-0026 第一步只放开行情与建议链，
+/// 标的入账（持仓/自选/预警）仍限 SH|SZ。注意这与 B7 不冲突：号段在这里回答的是
+/// 「已知北交所标的的涨跌幅」，市场归属仍只来自显式 `mkt` 或 `sh/sz/bj` 前缀。
+/// 900 系是沪市 B 股，不在 BJ 号段内。ST 识别依赖行情字段（P4 填充），不做名称字符串猜测。
 pub fn limit_pct(kind: Kind, code: &str, st: bool) -> Option<i64> {
     match kind {
         Kind::Stock => {
@@ -38,8 +41,10 @@ pub fn limit_pct(kind: Kind, code: &str, st: bool) -> Option<i64> {
                 } else {
                     Some(10)
                 }
+            } else if code.starts_with("8") || code.starts_with("4") || code.starts_with("920") {
+                Some(30) // 北交所（43/83/87/920 号段）；风险警示同 30%，忽略 st
             } else {
-                None // 北交所（8/4/920 开头）等：超出范围
+                None // 未覆盖号段（含沪市 B 股 900 系）
             }
         }
         // 沪 110/111/113/118，深 123/127/128
@@ -152,7 +157,13 @@ mod tests {
         assert_eq!(limit_pct(Kind::Stock, "300750", true), Some(20)); // 创业板无 ST 制度
         assert_eq!(limit_pct(Kind::Cb, "113650", false), Some(20));
         assert_eq!(limit_pct(Kind::Etf, "510300", false), None); // 无法由代码推断
-        assert_eq!(limit_pct(Kind::Stock, "833171", false), None); // 北交所超范围
+        // 北交所（ADR-0026 第一步）：号段 → 30，风险警示同 30%（忽略 st）
+        assert_eq!(limit_pct(Kind::Stock, "920953", false), Some(30));
+        assert_eq!(limit_pct(Kind::Stock, "833171", false), Some(30));
+        assert_eq!(limit_pct(Kind::Stock, "430047", false), Some(30));
+        assert_eq!(limit_pct(Kind::Stock, "920680", true), Some(30));
+        assert_eq!(limit_pct(Kind::Stock, "900901", false), None); // 沪 B 股不是北交所
+        assert_eq!(limit_pct(Kind::Stock, "689009", false), Some(20)); // 科创 CDR 仍是 68 段
     }
 
     #[test]

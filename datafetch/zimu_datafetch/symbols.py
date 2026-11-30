@@ -41,7 +41,13 @@ def code_of(symbol: str) -> str:
 
 
 def infer_kind(symbol: str) -> str:
-    """号段路由表（仅内部用）：index / cb / etf / stock / other。"""
+    """号段路由表（仅内部用）：index / cb / etf / stock。
+
+    北交所（`4`/`8` 开头与 `920` 新号段）按 stock 路由（ADR-0026 第一步）——它需要的
+    日线链与 A 股股票同一条（新浪/东财均覆盖，baostock 不覆盖自然落兜底）。注意这
+    不是「猜市场」：前缀 sh/sz/bj 必须显式给出（`normalize_symbol`），本函数只在
+    市场已知的前提下决定走哪条类型链，不参与业务口径。
+    """
     code = symbol[2:]
     if symbol.startswith("sh000") or symbol.startswith("sz399"):
         return "index"
@@ -51,22 +57,17 @@ def infer_kind(symbol: str) -> str:
         return "etf"
     if symbol.startswith("sz") and code[:2] in ("15", "16", "17", "18"):
         return "etf"
-    if symbol.startswith("bj"):
-        return "other"
     return "stock"
 
 
 def kind_for_kline(symbol: str, explicit: str | None) -> tuple[str, str]:
-    """→ (kind, kind_routed)。显式 kind 优先；推断兜底。"""
+    """→ (kind, kind_routed)。显式 kind 优先；推断兜底（北交所已并入 stock）。"""
     if explicit is not None:
         k = explicit.strip().lower()
         if k not in _KINDS:
             raise bad_params(f"kind 只支持 {'/'.join(_KINDS)}，收到 {explicit!r}")
         return k, "explicit"
-    k = infer_kind(symbol)
-    if k == "other":
-        raise bad_params(f"无法由代码推断 {symbol} 的类型（北交所超出覆盖范围），请显式传 kind")
-    return k, "inferred"
+    return infer_kind(symbol), "inferred"
 
 
 def normalize_date(raw: str, param: str) -> str:

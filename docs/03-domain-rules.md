@@ -34,7 +34,10 @@ P1-T2 定稿（2026-10-28，B2 消除）。涨跌幅比例是**标的属性**，
 | 股票 | 科创板（`68` 开头：688/689） | ±20%（科创板暂无 ST 制度，同上） |
 | 可转债 | 沪 `11` 开头（110/111/113/118）、深 `12` 开头（123/127/128） | ±20%（沪深 2022-08 转债交易规则；盘中临停由交易所负责，不在本程序口径内） |
 | ETF | — | **返回 null**：无法由代码推断（159915 创业板 ETF ±20% 与 159919 沪深300ETF ±10% 同前缀），必须由行情源/数据层配置。参考：创业板/科创板相关 ±20%，其余股票型 ±10% |
-| 北交所 | `8` / `4` / `920` 开头（±30%） | 超出产品范围（子木只覆盖沪深）→ null |
+| 股票 | 北交所（`8` / `4` / `920` 开头：43/83/87/920 号段） | ±30%。**风险警示 `*ST` 亦 ±30%**（`st` 输入被忽略——2026-08-31 起《北京证券交易所交易规则》风险警示专章，与沪深主板 5%/10% 那档不同）；上市首日不设涨跌幅，本程序无当日基期自然降级为「限价未配置」 |
+
+- **市场覆盖（ADR-0026 第一步，2026-11-30）**：北交所已进「**行情与建议**」链——`get_quote` 直出 30% 的 `limit_up`/`limit_down`，`calc_advice` 可出结论。存储侧**刻意未开**：`holdings` / `watchlist` 的 `mkt` 取值域仍是 `SH|SZ`（表 CHECK），故北交所暂不入持仓、不入自选、不出预警（03 §12 判定范围不变），`zimu-market::symbol_of` 对 BJ 仍返回 `None`。完整支持（表重建迁移 + 行业映射覆盖 + 界面 mkt 选项 + 工具放行）另案，见 `07` C17。
+- 注意这**不是**在猜市场：B7 仍成立——`mkt` 只能来自显式字段或 `sh/sz/bj` 前缀形态。本节的号段规则是「已知是北交所标的之后，它的涨跌幅比例是多少」，与「这只票在哪个市场」是两件事；sidecar 的 `infer_kind` 同属类型路由的内部实现（响应有 `kind_routed` 标注），不参与业务口径。
 
 - ST 识别依赖行情字段（名称含 ST 或交易所风险警示板标记），P4 才有真实数据；`st` 是显式入参，**不做名称字符串猜测**。
 - 原型演示样本无 ST，各标的 `limitPct` 在 `data.js` 手工配置（与上表参考值同源）。
@@ -471,7 +474,7 @@ robit 0.7.0 M1 的用户自定义提醒/周期任务（与上节行情预警调�
 
 ### 校验（校正路径不套委托口径）
 
-- `code`：6 位数字；`mkt` ∈ {SH, SZ}（显式字段不按代码猜，B7；北交所不在当前范围）；`kind` ∈ {stock, etf, cb}；`name` 非空。
+- `code`：6 位数字；`mkt` ∈ {SH, SZ}（显式字段不按代码猜，B7；北交所标的暂不入账——ADR-0026 第一步只放开行情与建议，入账另案 `07` C17）；`kind` ∈ {stock, etf, cb}；`name` 非空。
 - `shares`：**任意 ≥ 1 整数，允许奇零股**——红利送股 / 转股后的零股真实存在（schema CHECK 本就如此）；§1 整手校验只约束委托路径，卖出侧由 B12 奇零一次性清仓豁免承接。
 - `cost`：≥ 0（券商摊薄成本口径，§4）。
 - `limit_pct`：可选——留空则新建为 NULL、调整保留原值（§2 数据层配置语义）。
@@ -520,7 +523,7 @@ recalc（§5）从 holdings 现值全部现算——维护后仪表盘 / 诊断 
 | `perf.json` | `perf` | §7 | `nav[],bench[]` → `cum,bench_cum,ann_vol,mdd,bench_mdd,sharpe,win_rate,bench_vol,beta,corr`（B11 定稿后十字段） |
 | `bench.json` | `align_bench` | §7 基准对齐段 | `dates[],bars[{date,close}],nav0` → `{aligned: number[]｜null}`（null = 整段不可对齐，五个分支见正文；升序前置条件由调用方保证） |
 | `vol_synth.json` | `vol_synth` | §8 | `items[{code,sector,w,sigma}]` → `ann_vol`（百分数） |
-| `price_limit.json` | `limit_pct` / `limit_prices` / `validate_price` | §2 | `kind,code,st` → 涨跌幅比例（ETF/北交所 null）/ `kind,prev,pct` → 涨停与跌停价（整数单元 half-up）/ `price,limit_up,limit_down` → `{valid,reason}` |
+| `price_limit.json` | `limit_pct` / `limit_prices` / `validate_price` | §2 | `kind,code,st` → 涨跌幅比例（ETF null；北交所 ±30 且 st 被忽略）/ `kind,prev,pct` → 涨停与跌停价（整数单元 half-up）/ `price,limit_up,limit_down` → `{valid,reason}` |
 | `advice.json` | `score_advice` | §10 生产口径 | `kind,closes[],volumes[],price,held,weight` → `action,horizon,score,conf,dims[4]{k,s},target_lo/hi,stop,position{current,suggested,mode},stats`（观察文字 `dims[].t` 是展示层，fixture 不校验；纪律输入与 `discipline_refs` 输出随 ADR-0024 退役） |
 | `alerts.json` | `eval_alerts` | §12 | `today,item{kind,price,prev,limit_up/down,cost,stop,target_hi,volume_today,vol_hist[],redeem_status,last_trade_date,maturity_date}` → `alerts[]{type,level}`（按判定序；`text` 是展示层模板，fixture 不校验） |
 

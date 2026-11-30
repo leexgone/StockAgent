@@ -1,5 +1,7 @@
 """symbol / 参数校验（B7 在 sidecar 侧的落实）。"""
 
+from zimu_datafetch.symbols import infer_kind
+
 
 def test_bare_code_rejected(client):
     r = client.get("/quote", params={"codes": "600519"})
@@ -34,11 +36,29 @@ def test_kind_illegal(client):
     assert r.json()["error"]["code"] == "BAD_PARAMS"
 
 
-def test_bj_without_kind_400(client):
-    # 北交所超出覆盖范围：推断返回 other → 必须显式 kind，且 kind 只有四类 → 拒
+def test_bj_routes_as_stock(client):
+    # ADR-0026 第一步：北交所并入 stock 日线链（新浪/东财覆盖；baostock 不覆盖，
+    # 由兜底链自然跳过）。市场前缀仍必须显式给出（B7 不变）。
     r = client.get("/kline/bj830799")
-    assert r.status_code == 400
-    assert "推断" in r.json()["error"]["message"]
+    assert r.status_code == 200
+    body = r.json()
+    assert body["kind"] == "stock"
+    assert body["kind_routed"] == "inferred"
+    assert body["adjusted"] == "qfq"
+
+
+def test_infer_kind_segments():
+    # 号段路由只在市场已知的前提下决定类型链，不参与业务口径
+    assert infer_kind("bj920953") == "stock"
+    assert infer_kind("bj833171") == "stock"
+    assert infer_kind("bj430047") == "stock"
+    assert infer_kind("sh600519") == "stock"
+    assert infer_kind("sz002594") == "stock"
+    assert infer_kind("sh510300") == "etf"
+    assert infer_kind("sz159915") == "etf"
+    assert infer_kind("sh113650") == "cb"
+    assert infer_kind("sh000300") == "index"
+    assert infer_kind("sz399001") == "index"
 
 
 def test_date_formats(client):

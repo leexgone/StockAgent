@@ -63,6 +63,7 @@ Windows 日常启动可直接用 `start_sidecar.ps1`（右键「使用 PowerShel
 | 交易日历 | akshare 新浪全量(1990 起，含未来) → baostock 区间 | |
 | 行业映射 | 新浪 `stock_sector_spot`(49 板) + 逐板 `stock_sector_detail` 成分股 | P7-T6/ADR-0016：东财被拦不用、baostock 证监会粗分类不用；建映射 1+49 外呼 30–90s，日级缓存 + singleflight；单板失败跳过该板降级（缺码留空次日再补） |
 
+- **北交所（ADR-0026，2026-11-30）**：`bj` 前缀实时三源全覆盖（新浪/腾讯/东财实测 `bj920953` 全 ok），日线 `infer_kind` 已并入 **stock 链**（新浪 58 根 / 东财 59 根实测覆盖，baostock 明确拒绝 `10004011` → 兜底链自然跳过并在 `attempts` 留痕）；市场前缀仍必须显式给出（B7 不变，`normalize_symbol` 只认 `sh/sz/bj` + 6 位）。北交所**定转仍在转债列表里过滤**（`/cb_list` 口径未变）。子木侧注意：存储层 `mkt` 取值域仍是 `SH|SZ`（入自选/建仓另案，见 ADR-0026 D4 与 `07` C17）。
 - **缓存 TTL**（进程内，重启清零——权威数据在上游，这里丢的只是缓存）：
   `/quote` 按标的 3s（一次上游批量请求扇出多个调用方）；`/kline` 按 symbol+区间 300s；
   `/cb_list` 整表 300s；`/calendar` 半天；`/sector_map` 整表日级 86400s（板成员变化慢）。
@@ -85,7 +86,7 @@ curl "http://127.0.0.1:8300/kline/sh600519"                  # → 200：另一�
 curl "http://127.0.0.1:8300/healthz"                         # → 200
 ```
 
-单测（48 项，`uv run pytest`）覆盖兜底顺序、逐标的补齐（B14）、熔断跳源、
+单测（49 项，`uv run pytest`）覆盖兜底顺序、逐标的补齐（B14）、熔断跳源、
 注入、缓存、`no_data` 归一、错误契约形状、cb_list 降级、日历兜底、新浪/腾讯
 解析器纯函数（真实抓包样本）。退市回归样本：`sh110074`（定格价 →
 `halted_or_delisted`）、`sz127022`（空行 → `empty_or_delisted`）；新浪未收录
@@ -124,7 +125,7 @@ P4-T4 适配器接 `03` 时如需量比再校准。行业（`sector`）同属标
 | `zimu_datafetch/config.py` | 源名（契约字符串）与全部默认参数（env 可覆盖） |
 | `zimu_datafetch/errors.py` | `DfError` 与错误契约表 |
 | `zimu_datafetch/server.py` | uvicorn 入口 |
-| `tests/` | 48 项离线单测（假源注入，不打网络） |
+| `tests/` | 49 项离线单测（假源注入，不打网络） |
 | `spike_probe*.py` | P2-T1 三轮探测脚本（保留：通道结论的复现入口） |
 
 `pyproject.toml` / `uv.lock` 由 uv 管理（lock 入库）。spike 版 `app.py` 已由本包取代删除。

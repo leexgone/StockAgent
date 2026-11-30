@@ -264,7 +264,10 @@ Web 通道会话的生产数据边界（IM 通道会话历史归 robit 自持库
 HTTP 调用。要点：
 
 - symbol 前缀由持仓/自选的显式 `mkt` 字段拼装（B7：`SH/SZ → sh/sz`，不做号段猜测；
-  北交所超出产品范围，拼不出前缀即拒绝）。
+  `symbol_of` 对 BJ 返回 None——**存储侧路径**拼不出即拒绝，因为 `holdings`/`watchlist`
+  取值域仍是 `SH|SZ`）。北交所标的的**只读**行情与单标的建议不走 `symbol_of`，而是直接
+  接受 `bj920953` 这类显式前缀（`split_prefixed` 三前缀直通，sidecar `normalize_symbol`
+  同宽）；sidecar 已把 bj 并入 stock 日线链（ADR-0026 第一步）。
 - 错误三分类：`Unavailable`（sidecar 进程不可达/超时——**降级信号**）/
   `Upstream`（sidecar 错误契约透传，含状态码与 `code`）/ `Contract`（响应反序列化
   失败——两边版本漂移，按 502 处理）。

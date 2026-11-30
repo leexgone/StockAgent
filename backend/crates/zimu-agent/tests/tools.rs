@@ -1942,6 +1942,66 @@ fn watchlist_tools_are_auto_commit_per_adr_0025() {
     assert!(!RemoveWatchlistTool { deps }.requires_confirmation());
 }
 
+// ============================================================================
+// 北交所（ADR-0026 第一步）：行情与建议链放开，存储侧仍关（表取值域 SH|SZ）
+// ============================================================================
+
+/// `get_quote` 早已接受 `bj` 前缀直通（B7：显式前缀不算猜）；本例锁的是 §2 新口径
+/// ——北交所 ±30% 的限价带要真的挂到返回里（此前 pct 为 null，前端/文案只能写「未配置」）
+#[tokio::test]
+async fn get_quote_bj_prefixed_attaches_30pct_limits() {
+    let fake = FakeApi::arc();
+    fake.set_quote(quote_rows(&[("bj920953", "920953", "BJ", "stock", "国子软件")]));
+    let tool = GetQuoteTool { deps: deps_with(seeded_store(), fake) };
+
+    let out = exec(&tool, json!({ "codes": "bj920953" })).await;
+    let q = &out["quotes"][0];
+    assert_eq!(q["code"], "920953");
+    assert_eq!(q["limit_pct"], 30, "03 §2 北交所 ±30%");
+    // quote_rows 的 prev = 29.5：floor((2950×130+50)/100)=3835 → 38.35；×70 → 2065 → 20.65
+    assert_eq!(q["limit_up"].as_f64().unwrap(), 38.35);
+    assert_eq!(q["limit_down"].as_f64().unwrap(), 20.65);
+}
+
+#[tokio::test]
+async fn calc_advice_accepts_bj_prefixed_code() {
+    // 建议链：bj 前缀直通 + 未持有形态（03 §10），不因市场被拒；日线合成照常
+    let store = seeded_store();
+    let fake = FakeApi::arc();
+    let mut kl = bull_kline();
+    kl.symbol = "bj920953".into(); // 当日 bar 合成要求实时行与日线同标的
+    fake.set_kline(kl);
+    let mut q = bull_quote(); // date=今日，保证当日 bar 合成确定性
+    q.quotes[0].symbol = "bj920953".into();
+    q.quotes[0].code = "920953".into();
+    q.quotes[0].mkt = "BJ".into();
+    q.quotes[0].name = Some("国子软件".into());
+    fake.set_quote(q);
+    let tool = CalcAdviceTool { deps: deps_with(store.clone(), fake) };
+
+    let out = exec(&tool, json!({ "code": "bj920953" })).await;
+    assert_eq!(out["code"], "920953");
+    assert_eq!(out["kline"]["bars"], 25, "当日 bar 合成（24 根日线 + 实时行）");
+    assert!(out["advice_id"].as_i64().unwrap() > 0);
+    assert_eq!(
+        out["action"].as_str().unwrap(),
+        "买入",
+        "未持有偏多 → 买入形态（与 600519 的「加仓」区分）"
+    );
+    assert_eq!(zimu_agent::lock(&store).list_advice(Some("920953"), 1).unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn add_watchlist_still_refuses_bj_pending_storage_support() {
+    // 第一步的边界要说得出理由：入自选 = 进预警范围，而存储取值域仍是 SH|SZ（完整支持 07 C17）
+    let store = seeded_store();
+    let tool = AddWatchlistTool { deps: deps_with(store.clone(), FakeApi::arc()) };
+    let out = exec(&tool, json!({ "code": "bj920953", "name": "国子软件", "kind": "stock" })).await;
+    assert_eq!(out["results"][0]["ok"], false);
+    assert!(out["results"][0]["error"].as_str().unwrap().contains("北交所"), "{out}");
+    assert!(zimu_agent::lock(&store).watchlist().unwrap().is_empty());
+}
+
 /// **ADR-0025 D5**：模型可见面零服务信息——16 件领域工具的 description / 参数
 /// schema 与四份技能模板正文（逐回合注入模型）都不得出现库文件名、端点、监听地址、
 /// 端口、环境变量、运行时路径的指称。收口路线是「无从得知」，不是「写了禁令」。

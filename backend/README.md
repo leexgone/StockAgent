@@ -544,7 +544,7 @@ ADR-0014），差别只在 Frontend（CliFrontend vs WebFrontend）。
 `fixtures/golden/*.json` 键一一对应。测试即验收：
 
 ```powershell
-cargo test -p zimu-domain   # 36 个单测 + 黄金向量 runner（11 组 122 用例；pending 组自动跳过，现全部 active）
+cargo test -p zimu-domain   # 35 个单测 + 黄金向量 runner（11 组 126 用例；pending 组自动跳过，现全部 active）
 ```
 
 改口径的顺序：**先改 `docs/03` 与 fixtures，再改实现**。TS 共享层
@@ -593,10 +593,10 @@ crates/zimu-agent/          agent 应用层（P4-T6/T7）：领域工具 + Skill
                             ├─ service.rs        refresh_portfolio 刷新链（HTTP 与工具同链；P4-T7 增 detailed 变体供调度器复用——多回 quote 原始行，wire 契约不变）+ SkippedRow/RefreshResponse（server 再导出，契约组件名不变）
                             ├─ scheduler.rs      调度与预警引擎（P4-T7 + B13，03 §12 纯编排：tick(now) 时刻注入可测、盘中轮询判定落 alerts（持仓 + 自选无持仓形态）、日级缓存（kline 量窗口/cb_list）、15:05 快照 + /复盘 触发 + push_log）
                             ├─ skills.rs         Skill 播种源解析（ZIMU_SKILLS_DIR → 仓库根 skills/）+ 应用初始化播种进 <wd>/.robit/skills（缺则播种永不覆盖，ADR-0021）+ robit loader 接线
-                            └─ tests/            tools.rs 50 项（黄金向量端到端/留档/降级/Skill 完整性 + 播种五例（ADR-0021：用户自增/永不覆盖/幂等/源缺失/附属文件）/写账本九例/注册面组成 + schedule 注册（ADR-0022）+ calc_diagnosis 四例（P7-T10：四窗对齐 domain 直算/基准降级三形态/样本不足诚实报错/建议摘要）+ 自选十六例（ADR-0025：空态/行序与 held/前缀拆市场/字段合并保 added_at/行情补齐标来源/缺市场拒/行情挂只判依赖条/北交所与坏代码拒/重叠如实/批量四例（补齐只打一次行情·坏条目不连坐·批内同码折叠·上限与混给拒）/移除批量与去重与缺席指路/软门禁/模型面零服务信息扫描））· scheduler.rs 16 项（模拟盘中触发/去重/空转/降级/盘后链幂等/自选无持仓形态/重叠不双判 + 工具写自选改变判定范围，全离线）
+                            └─ tests/            tools.rs 53 项（黄金向量端到端/留档/降级/Skill 完整性 + 播种五例（ADR-0021：用户自增/永不覆盖/幂等/源缺失/附属文件）/写账本九例/注册面组成 + schedule 注册（ADR-0022）+ calc_diagnosis 四例（P7-T10：四窗对齐 domain 直算/基准降级三形态/样本不足诚实报错/建议摘要）+ 自选十六例（ADR-0025：空态/行序与 held/前缀拆市场/字段合并保 added_at/行情补齐标来源/缺市场拒/行情挂只判依赖条/北交所与坏代码拒/重叠如实/批量四例（补齐只打一次行情·坏条目不连坐·批内同码折叠·上限与混给拒）/移除批量与去重与缺席指路/软门禁/模型面零服务信息扫描）+ 北交所三例（ADR-0026：get_quote 挂 30% 限价带 / calc_advice 前缀直通出结论并留档 / 入自选仍拒））· scheduler.rs 16 项（模拟盘中触发/去重/空转/降级/盘后链幂等/自选无持仓形态/重叠不双判 + 工具写自选改变判定范围，全离线）
 crates/zimu-agent-cli/      Agent 调试 REPL（P2-T2 起；P4-T6 与 server 同工具面/Skill）
 crates/zimu-domain/         领域纯函数库（P3-T3）：lot/fees/dilution/recalc/discipline/perf/bench（P7-T10 基准对齐）/vol_synth/price_limit/advice（P4-T6 打分）/alert（P4-T7 预警判定）
-                            └─ tests/golden.rs     黄金向量 runner（读仓库根 fixtures/golden/，11 组 122 用例）
+                            └─ tests/golden.rs     黄金向量 runner（读仓库根 fixtures/golden/，11 组 126 用例）
 crates/zimu-store/          存储层（P4-T1/T2/T7 + B13 + ADR-0009）：SQLite 八表（v2 增 watchlist，v3 增 holding_edits 维护留痕）+ user_version 迁移 + 录入事务 + 直接维护（upsert_holding/remove_holding/holding_edits——快照校正：不动现金、不写 trades、留痕同事务、幂等 no-op）+ 行情回写（apply_quotes）+ 建议留档（insert/finalize/list_advice，P4-T6）+ 预警/快照/推送日志（insert_alert/alert_exists_on 去重/mark_alert_done、upsert_equity_snapshot 幂等/from_agg、insert_push_log，P4-T7）+ 自选 CRUD（add/remove/watchlist，upsert 幂等）
                             └─ tests/store.rs      34 项集成测试（含重启不丢数据、COALESCE 回写、留档数字不可经文案回填改写、预警同日去重与归档、快照 upsert 幂等、watchlist upsert/校验、直接维护六项（奇零股/幂等/行情字段保留/三不动/删除留痕/坏输入）、v1→v3 迁移）
 crates/zimu-market/         行情适配器（P4-T4）：sidecar 唯一消费入口

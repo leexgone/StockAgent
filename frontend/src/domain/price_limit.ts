@@ -15,8 +15,10 @@ export type LimitPctOutput = { pct: number | null };
  * 涨跌幅比例（03 §2 表）：股票按代码前缀（沪深主板 10 / ST 5、创业板与科创板 20，
  * 二者无 ST 制度，`st` 被忽略），转债（11/12 开头）一律 20；ETF 无法由代码推断
  * （159915 创业板 ETF ±20% 与 159919 沪深300ETF ±10% 同前缀）→ null，由行情源/
- * 数据层显式配置；北交所（±30%）超出产品范围 → null。ST 识别依赖行情字段
- * （P4 填充），不做名称字符串猜测。
+ * 数据层显式配置。北交所（`8`/`4`/`920` 号段）±30%，风险警示亦 30%（`st` 被忽略，
+ * 2026-08-31《北交所交易规则》风险警示专章）——ADR-0026 第一步只放开行情与建议链，
+ * 标的入账（持仓/自选/预警）仍限 SH|SZ。900 系是沪市 B 股，不在 BJ 号段内。
+ * ST 识别依赖行情字段（P4 填充），不做名称字符串猜测。
  */
 export function limitPct(kind: Kind, code: string, st: boolean): number | null {
   switch (kind) {
@@ -24,7 +26,8 @@ export function limitPct(kind: Kind, code: string, st: boolean): number | null {
       if (code.startsWith("68")) return 20; // 科创板（688/689）
       if (code.startsWith("30")) return 20; // 创业板（300/301/302）
       if (code.startsWith("60") || code.startsWith("00")) return st ? 5 : 10; // 沪深主板（002/003 已并入深主板）
-      return null; // 北交所（8/4/920 开头）等：超出范围
+      if (code.startsWith("8") || code.startsWith("4") || code.startsWith("920")) return 30; // 北交所（含风险警示，忽略 st）
+      return null; // 未覆盖号段（含沪市 B 股 900 系）
     case "cb":
       // 沪 110/111/113/118，深 123/127/128
       return code.startsWith("11") || code.startsWith("12") ? 20 : null;

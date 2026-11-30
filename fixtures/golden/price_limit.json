@@ -5,7 +5,7 @@
   "schema_version": 1,
   "status": "active",
   "tolerance": 1e-9,
-  "notes": "P1-T2 定稿（2026-10-28，B2 消除）：① 比例是标的属性——股票/转债按代码前缀推断（沪深主板 ±10、ST ±5，创业板/科创板 ±20 且无 ST 制度，沪深转债 ±20），ETF 无法由代码推断（159915 创业板 ETF 20% 与 159919 沪深300ETF 10% 同前缀）→ null 由数据层配置，北交所 ±30% 超出产品范围 → null；② 限价 = 昨收 × (1 ± pct/100) 按 kind 报价小数位四舍五入（half-up），用整数单元运算实现，与交易所算法一致且无浮点噪声；③ 显示与拦截用同一对限价、含边界，旧原型 0.1% 容差废除。范围外：新股首日等无涨跌幅场景、转债盘中临停、报价 tick 校验。",
+  "notes": "P1-T2 定稿（2026-10-28，B2 消除）：① 比例是标的属性——股票/转债按代码前缀推断（沪深主板 ±10、ST ±5，创业板/科创板 ±20 且无 ST 制度，沪深转债 ±20），ETF 无法由代码推断（159915 创业板 ETF 20% 与 159919 沪深300ETF 10% 同前缀）→ null 由数据层配置，北交所（`8`/`4`/`920` 号段，注意 900 系是沪 B 股不算）±30% 且风险警示同 30%（ADR-0026 第一步放开行情与建议链）；② 限价 = 昨收 × (1 ± pct/100) 按 kind 报价小数位四舍五入（half-up），用整数单元运算实现，与交易所算法一致且无浮点噪声；③ 显示与拦截用同一对限价、含边界，旧原型 0.1% 容差废除。范围外：新股首日等无涨跌幅场景、转债盘中临停、报价 tick 校验。",
   "cases": [
     {
       "id": "lp-stock-main-sh",
@@ -80,12 +80,44 @@
       "expect": { "pct": null }
     },
     {
-      "id": "lp-stock-bj-null",
+      "id": "lp-stock-bj-920",
       "fn": "limit_pct",
-      "desc": "北交所（833171 碧雅，8 开头，±30%）超出产品范围（子木只覆盖沪深）→ null",
-      "tags": ["boundary"],
+      "desc": "北交所新号段 920 开头（920953 国子软件）→ ±30%（ADR-0026 第一步：行情与建议链放开）",
+      "tags": ["normal"],
+      "input": { "kind": "stock", "code": "920953", "st": false },
+      "expect": { "pct": 30 }
+    },
+    {
+      "id": "lp-stock-bj-83",
+      "fn": "limit_pct",
+      "desc": "北交所 8 开头号段（833171 碧雅）→ ±30%；4 开头（430 系）同规则",
+      "tags": ["normal"],
       "input": { "kind": "stock", "code": "833171", "st": false },
+      "expect": { "pct": 30 }
+    },
+    {
+      "id": "lp-stock-bj-st-ignored",
+      "fn": "limit_pct",
+      "desc": "北交所风险警示（*ST）仍 ±30%——2026-08-31《北交所交易规则》风险警示专章，与沪深主板 5%/10% 那档不同；st 输入被忽略",
+      "tags": ["boundary"],
+      "input": { "kind": "stock", "code": "920680", "st": true },
+      "expect": { "pct": 30 }
+    },
+    {
+      "id": "lp-stock-b-sh-b-not-bj",
+      "fn": "limit_pct",
+      "desc": "9 开头只有 920 是北交所：沪市 B 股 900 系不在 BJ 号段 → null（禁止把 B 股当北交所，也不按号段猜市场——B7 与这条是两件事）",
+      "tags": ["boundary"],
+      "input": { "kind": "stock", "code": "900901", "st": false },
       "expect": { "pct": null }
+    },
+    {
+      "id": "lpr-stock-bj-30",
+      "fn": "limit_prices",
+      "desc": "北交所 30% 带（920953 昨收 21.84）：units=2184。涨停 floor((2184×130+50)/100)=floor(2839.7)=2839 → 28.39；跌停 floor((2184×70+50)/100)=floor(1529.3)=1529 → 15.29。校验：21.84×1.3=28.392、×0.7=15.288，half-up 后与交易所算法一致",
+      "tags": ["normal"],
+      "input": { "kind": "stock", "prev": 21.84, "pct": 30 },
+      "expect": { "limit_up": 28.39, "limit_down": 15.29 }
     },
     {
       "id": "lpr-stock-int",
