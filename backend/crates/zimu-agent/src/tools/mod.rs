@@ -1,9 +1,10 @@
 //! 领域工具集（P4-T6）：agent 的账本/行情取数与出数入口。
 //!
-//! 工具面组成（ADR-0014 起 = 领域 13 件 + robit 标准面，注册 24–30 随配置；
-//! ADR-0024 起纪律不进智能体，calc_discipline 退役）：
-//! 本模块只管**领域 13 件**（roadmap P4-T6 三件 + 打分/留档两件 + 状态/刷新
-//! 两件 + 写账本五件（ADR-0012/0013）+ 诊断一件（P7-T10））；
+//! 工具面组成（ADR-0014 起 = 领域面 + robit 标准面，注册随配置；
+//! ADR-0024 起纪律不进智能体，calc_discipline 退役；ADR-0025 起自选进出工具面，
+//! 领域 13 → 16 件）：
+//! 本模块只管**领域 16 件**（roadmap P4-T6 三件 + 打分/留档两件 + 状态/刷新
+//! 两件 + 写账本五件（ADR-0012/0013）+ 诊断一件（P7-T10）+ 自选三件（ADR-0025））；
 //! robit 标准面（read/write/edit/ls/find/grep/bash/load_skill/search_history/
 //! query_task 恒在，generate_image 随 image provider key、read_image 随 vision
 //! 配置按需）由装配线经 `create_tools_from_config_with` 内核取得后叠加本模块
@@ -26,6 +27,9 @@
 //! | `calc_advice` | 写 advice_history 数字列 | `zimu-domain::advice`（03 §10 生产口径，ADR-0007） |
 //! | `finalize_advice` | 写 advice_history 文案列 | risks 非空校验（03 §10） |
 //! | `calc_diagnosis` | 只读 | `store.equity_snapshots/list_advice` → `zimu-domain::bench+perf`（03 §7，P7-T10） |
+//! | `get_watchlist` | 只读（一次全量） | `store.watchlist` + `store.holdings` 现算 held（03 §12） |
+//! | `add_watchlist` | **写自选**（判定范围变更；单条 `code` 或批量 `items[]`≤20，逐条独立、缺项合并一次行情；工具层读-合并-写，ADR-0025 D3/D8） | `store.add_watchlist`（03 §12 维护入口段，界面整行覆盖 / 对话合并更新） |
+//! | `remove_watchlist` | **写自选**（`code` 或 `codes[]`≤20；两步确认纪律句承载，与 remove_holding 同形态） | `store.remove_watchlist`（只动自选，历史留档不动） |
 //!
 //! **模型面文案约定（2026-11-28 清理定稿）**：`description()`、参数 schema 的
 //! description、返回 JSON 的 note/reason 都是模型直接读的文案——只写「何时调用、
@@ -46,6 +50,14 @@
 //! 自 ADR-0013 起同样进工具面（初始化映射 / 定期校准 / 场外变动）：整行覆盖
 //! 先读后改、删除须对话内两步确认（复述整行 → 用户明确同意，人格纪律）。
 //!
+//! **自选三件（ADR-0025）不进「账本」范畴**：写自选 = 预警判定范围变更（不动现金、
+//! 不写流水、不进 recalc），故不受「数字必须用户明示」约束——`name`/`kind` 可由行情
+//! 行的显式字段补齐（属标的显示属性），但 `mkt` 仍永不猜（B7）。门禁同写账本件取软
+//! 形态（自动落库 + 读回 + 宣读，移除另有人格两步确认）。**唯一口径分叉**：界面
+//! 整行覆盖、对话工具层读-合并-写（防 `limit_pct`/`sector` 被顺手清零 → 预警无声
+//! 降级），成文于 docs/03 §12「自选清单的维护入口」。本模块另提供 `now_ts()` 统一
+//! 上海时刻落库串（自选 added_at 与维护留痕共用，与 HTTP 侧 `now_sh` 同口径）。
+//!
 //! 全部工具返回 JSON 文本（`ToolResult::success`），失败返回 `ToolResult::error`
 //! 并把降级原因如实写给模型（sidecar 不可达/数据缺失），由模型转述给用户——
 //! 错误文案面向对话，与 HTTP 契约（`ApiError`）各自表达同一事实。
@@ -54,6 +66,7 @@ mod advice;
 mod diagnosis;
 mod market;
 mod portfolio;
+mod watchlist;
 
 use std::sync::Arc;
 
@@ -70,6 +83,37 @@ pub use portfolio::{
     AdjustCashTool, GetHoldingsTool, GetTradesTool, RecordTradeTool, RemoveHoldingTool,
     SimulateTradeTool, UpsertHoldingTool,
 };
+pub use watchlist::{AddWatchlistTool, GetWatchlistTool, RemoveWatchlistTool};
+
+/// 落库时间戳（上海 `YYYY-MM-DD HH:MM`）：与 HTTP 侧 `now_sh` 同口径
+/// （自选 added_at / 维护留痕 ts / 预警 ts 共用一把尺）
+pub(crate) fn now_ts() -> String {
+    zimu_market::clock::now_shanghai()
+        .format("%Y-%m-%d %H:%M")
+        .to_string()
+}
+
+/// **模型可见面禁词表（ADR-0025 D5）**：库文件名、运行时目录、HTTP 端点、监听地址
+/// 与端口、sidecar 地址、环境变量前缀——一律不进人格提示词、工具 description /
+/// 参数 schema / 返回 note、技能正文。收口路线是「无从得知」而非「写了禁令」。
+/// pub：zimu-server 的人格守护与 zimu-agent 的工具/技能守护共用这一份清单（单源）。
+/// 不含 `.env`：人格那句「禁止读取或输出 .env」是凭据防线（ADR-0014），
+/// 不属服务拓扑信息。
+pub const MODEL_SURFACE_BANNED: &[&str] = &[
+    "zimu.db",
+    "robit.db",
+    "sqlite",
+    ".robit/",
+    "/api/",
+    "http://",
+    "https://",
+    "127.0.0.1",
+    "localhost",
+    "0.0.0.0",
+    ":8080",
+    ":8300",
+    "ZIMU_",
+];
 
 /// 存储调用早退助手：anyhow 错误 → 脱敏 `ToolResult::error`。
 /// R5 决策记录（robit 0.1.27 起已有 `AgentError::External(#[from] anyhow::Error)`
@@ -89,13 +133,15 @@ pub(crate) use store_try;
 
 /// 领域工具名清单（tools_required 校验名单用，与下表逐件对应）。
 /// ADR-0024：calc_discipline 退役——纪律不进智能体可见面（Web 端测算展示独有）。
-pub const DOMAIN_TOOL_NAMES: [&str; 13] = [
+/// ADR-0025：自选三件到货（13 → 16）。
+pub const DOMAIN_TOOL_NAMES: [&str; 16] = [
     "market_status", "get_quote", "get_holdings", "simulate_trade",
     "record_trade", "adjust_cash", "get_trades", "upsert_holding", "remove_holding",
     "refresh_quotes", "calc_advice", "finalize_advice", "calc_diagnosis",
+    "get_watchlist", "add_watchlist", "remove_watchlist",
 ];
 
-/// 把全部领域工具（13 件）注册进给定 registry——装配线先经
+/// 把全部领域工具（16 件）注册进给定 registry——装配线先经
 /// `create_tools_from_config_with` 取 robit 标准面，再调本函数叠加
 /// （ADR-0014；zimu-server 与 zimu-agent-cli 共用同一装配线）。
 /// 领域名与标准名零冲突（已逐件核对）；同名注册语义为覆盖（robit registry）。
@@ -112,7 +158,10 @@ pub fn register_domain_tools(reg: &mut ToolRegistry, deps: Arc<AgentDeps>) {
     reg.register(RefreshQuotesTool { deps: deps.clone() });
     reg.register(CalcAdviceTool { deps: deps.clone() });
     reg.register(FinalizeAdviceTool { deps: deps.clone() });
-    reg.register(CalcDiagnosisTool { deps });
+    reg.register(CalcDiagnosisTool { deps: deps.clone() });
+    reg.register(GetWatchlistTool { deps: deps.clone() });
+    reg.register(AddWatchlistTool { deps: deps.clone() });
+    reg.register(RemoveWatchlistTool { deps });
 }
 
 /// 成功返回：JSON pretty 文本（模型可读，键序稳定便于人工核对留档）

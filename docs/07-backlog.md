@@ -28,9 +28,9 @@ P2-T1 spike（2026-10-26）实测：`110074 精达转债` 新浪行情定格（o
 
 **定稿（按既定顺序：先 03 + fixtures，再两边实现）**：`03` §1 数量校验改为五步判定序——①`qty < 0` 拒 ②`qty == 0` 未填写合法 ③**卖出且 `qty == held` 清仓豁免整手校验**（A 股奇零股须一次性卖出：150 股可整笔清、不可拆 50+100 分笔卖）④`qty % lot ≠ 0` 拒（买入恒整手；150 股里卖 100 合法、剩 50 奇零下次一次性清）⑤卖出超持仓拒。`lot.json`：`vq-sell-odd-lot` 翻为合法 + 新增部分奇零拒/留奇零合法/超持仓判定顺序/转债奇零清仓 4 例（16→20 例）。Rust `lot.rs` 与 TS `lot.ts` 同步实现（两侧黄金向量全绿，Rust 单测 +`odd_lot_full_sell_is_exempt`）；前端抽屉 lot-hint 对奇零持仓补「全部清仓可一次性卖出」提示，「全部清仓」快捷档对奇零持仓从此可用。原型旧拦截行为随 P5-T3 冻结作废。
 
-### B13 · 自选（watchlist）预警无生产侧载体 ✅ 已解（2026-10-29 后端落地，10-30 前端收口）
+### B13 · 自选（watchlist）预警无生产侧载体 ✅ 已解（2026-10-29 后端落地，10-30 前端收口，2026-11-30 智能体收口）
 
-原缺口：P4-T7 预警引擎只覆盖 `holdings` 持仓，原型 dashboard 的 `watchlist-card` 在生产侧无存储载体。**用户拍板：建 watchlist 表（schema v2 迁移）+ `03` §12 判定范围扩到自选。** 落地（当日）：§12 正文修订——自选按「无持仓形态」判定（cost/stop/target_hi 不喂 → 序 3/4/5 不参与；序 1/2/6/7/8 同款；判定函数**零改动**，既有 fixture `al-limit-up` 等本就是无持仓形态锚点）；`zimu-store` v2 迁移（watchlist 表 + upsert/remove/list，含 v1→v2 合成老库迁移测试）；调度器扩展（自选行情单独合并拉取**不回写库**、与持仓重叠代码只判持仓形态一次、cb_list 拉取条件扩为持仓或自选含转债，scheduler 测试 7→9 项）；API `GET/POST/DELETE /api/watchlist`（契约 23 路径/42 schema/25 样例）。关联项 `push_log` 读端点已随 index 屏落地（`GET /api/push_logs`）。**前端半边已收口（2026-10-30，随 P5-T2 dashboard 屏）**：自选卡消费 `GET /api/watchlist` + 展示行情单独 quote 合并（`store/watchlist.ts`，永不回写库）；维护入口 = 卡内增删表单（upsert 幂等提示、ETF 涨跌停 % 显式可填——03 §2 数据层配置语义、与持仓行业重叠标注）。B13 全链闭合。
+原缺口：P4-T7 预警引擎只覆盖 `holdings` 持仓，原型 dashboard 的 `watchlist-card` 在生产侧无存储载体。**用户拍板：建 watchlist 表（schema v2 迁移）+ `03` §12 判定范围扩到自选。** 落地（当日）：§12 正文修订——自选按「无持仓形态」判定（cost/stop/target_hi 不喂 → 序 3/4/5 不参与；序 1/2/6/7/8 同款；判定函数**零改动**，既有 fixture `al-limit-up` 等本就是无持仓形态锚点）；`zimu-store` v2 迁移（watchlist 表 + upsert/remove/list，含 v1→v2 合成老库迁移测试）；调度器扩展（自选行情单独合并拉取**不回写库**、与持仓重叠代码只判持仓形态一次、cb_list 拉取条件扩为持仓或自选含转债，scheduler 测试 7→9 项）；API `GET/POST/DELETE /api/watchlist`（契约 23 路径/42 schema/25 样例）。关联项 `push_log` 读端点已随 index 屏落地（`GET /api/push_logs`）。**前端半边已收口（2026-10-30，随 P5-T2 dashboard 屏）**：自选卡消费 `GET /api/watchlist` + 展示行情单独 quote 合并（`store/watchlist.ts`，永不回写库）；维护入口 = 卡内增删表单（upsert 幂等提示、ETF 涨跌停 % 显式可填——03 §2 数据层配置语义、与持仓行业重叠标注）。**智能体半边已收口（2026-11-30，P7-T16 / ADR-0025）**：`get_watchlist` / `add_watchlist` / `remove_watchlist` 三件领域工具经同一 store 方法读写（零新端点、零迁移、零契约变更），对话入口取**读-合并-写**语义（界面仍整行覆盖，分叉成文 `03` §12），`/盘前` 模板长出「自选观察」段；链式验收把「工具写 → 下一轮判定范围变」钉进 scheduler 测试。B13 全链闭合。
 
 ### B14 · 中证转债指数（sh000832）spot 行情无数据 ✅ 已解（2026-10-29）
 
@@ -74,6 +74,14 @@ dashboard 自选 sparkline 同族。降级行为本身正确（错误记入 klin
 **方案**（已拍板，约 0.3d）：前端 `useChatHistory.load()` 传 `limit`（最近 100 行）
 + 顶部「查看更早消息」按钮走服务端既有 `before_id` 分页（chat_api 原生支持，
 零后端改动）。**不动存储**：工具结果截断落库会破坏 ADR-0011 档案完整性语义。
+
+### B19 · 自选溯源列、服务信息卫生的剩余半径、自选行业补全 · 登记（2026-11-30，随 ADR-0025 不做的三件事）
+
+**背景**：P7-T16 把自选做进智能体工具面时拍板「本轮不扩半径」，三条后续项在此挂号，动哪条都要先补 ADR 或 `03` 口径。
+
+1. **自选溯源列（schema v6）**：`watchlist` 无 `source`（'web'/'agent'），也无留痕表。ADR-0025 D7 拍板不做——自选行可逆成本≈0、无金额事实、`added_at` 是唯一时点，且 C12 的先例说明「留痕表不配界面露出就是死表」。真要做：v6 `ALTER TABLE watchlist ADD COLUMN source TEXT NOT NULL DEFAULT 'web'` + 契约再生成 + `npm run gen:api` + 自选卡一枚 pill，约 0.2d。触发条件 = 主人开始问「这条是谁加的」或出现误删争议。
+2. **模型面服务信息卫生的剩余半径**：`MODEL_SURFACE_BANNED` 反向断言只覆盖**静态文本**三处（人格 / 16 件工具 description+schema / 四技能 frontmatter+正文）。运行时事实未变——智能体与 server 同进程，`bash` 在 `auto_approve=true` 下自动执行，进程 env（监听地址、sidecar 地址、库路径类变量）对它可见，模型也可能从「先读现值」这类句式推断存在某种账户存储。本轮目标是「不主动告知」，**不是宣称技术不可达**。要拿到「无从下手」：现成杠杆是 `[app].standard_tools` 白名单摘掉 `bash`/`write`（`assembly.rs` 的 standard_tools 参数已走这条回退路径，config-only 零代码），代价是失去文件解析与数据加工（ADR-0014/0015 的立身之本）——取舍需新 ADR 说清「用哪能力换哪风险」。
+3. **自选 `sector` 不被自动补全**：ADR-0016/P7-T6 的 `fill_sectors` 只遍历持仓，自选行业恒为用户手填或空串（本任务在 `03` §12 如实写明）。若要把观察标的纳入行业画像（重叠 pill 的判定精度、以及未来「自选与持仓同行业」类提示），需扩补全遍历到自选 + `03` §6/§12 口径确认，属独立小任务。
 
 ## 待决策
 

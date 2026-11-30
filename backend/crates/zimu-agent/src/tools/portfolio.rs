@@ -17,7 +17,7 @@ use robit_agent::{Tool, ToolContext, ToolResult};
 use serde_json::{json, Value};
 use zimu_store::{HoldingEditError, HoldingUpsert, RecordError, TradeRequest};
 
-use super::{ok_json, store_err, store_try};
+use super::{now_ts, ok_json, store_err, store_try};
 use crate::AgentDeps;
 
 /// 模型可见面剥除纪律判定产物（ADR-0024 D1 零纪律 + mod.rs 头「模型面文案约定」）：
@@ -422,12 +422,8 @@ impl Tool for GetTradesTool {
 // upsert_holding / remove_holding（写账本：持仓快照校正，ADR-0009/0013）
 // ============================================================================
 
-/// 维护留痕与校正写入的 ts 用上海时刻（与 holdings_api::now_sh 同口径）
-fn now_ts() -> String {
-    zimu_market::clock::now_shanghai()
-        .format("%Y-%m-%d %H:%M")
-        .to_string()
-}
+// 校正写入的 ts 用上海时刻：统一走 `tools::now_ts`（ADR-0025 与自选 added_at 共用一把尺，
+// 口径同 holdings_api::now_sh）
 
 /// HoldingEditError → 面向对话文本：BadInput 校验细节如实透传（模型可转述纠正），
 /// Store 走脱敏通道（细节进日志）

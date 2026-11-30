@@ -10,8 +10,11 @@
 //!   /复盘 注入回调、push_log 留痕；幂等（快照行存在 → 整链跳过）；
 //! - agent 未接线：快照照写，push_log 如实记 ok=0；
 //! - 转债期限类：cb_list 每日一次（第二轮不再打）；日线量窗口每日每 code 一次；
-//!   放量与强赎各自触发。
+//!   放量与强赎各自触发；
+//! - 自选经**工具面**写入/移除 → 判定范围立刻变（ADR-0025 链式用例：记入即出预警、
+//!   移除即不再拉行情，历史留档与持仓/现金不动）。
 
+use std::any::Any;
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -19,8 +22,12 @@ use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
 use chrono::{DateTime, FixedOffset, NaiveDate};
+use robit_agent::tool::async_runner::AsyncTaskRunner;
+use robit_agent::{Frontend, TaskRegistry, Tool, ToolContext};
 use serde_json::json;
+use tokio_util::sync::CancellationToken;
 use zimu_agent::scheduler::{AlertPusher, ReviewTrigger, SchedulerCore, SummaryPusher};
+use zimu_agent::tools::{AddWatchlistTool, RemoveWatchlistTool};
 use zimu_agent::{AgentDeps, SharedStore};
 use zimu_domain::Side;
 use zimu_market::error::{MarketError, MarketResult};
@@ -373,6 +380,49 @@ fn standard_fake() -> Arc<FakeApi> {
     *fake.calendar.lock().unwrap() = Some(calendar());
     *fake.kline.lock().unwrap() = Some(kline_payload());
     fake
+}
+
+// ----------------------------------------------------------------------------
+// 工具调用替身（ADR-0025 链式用例需要经**工具面**写自选，而非直调 store）
+// ----------------------------------------------------------------------------
+
+struct NullFrontend;
+
+#[async_trait]
+impl Frontend for NullFrontend {
+    async fn on_event(&self, _event: robit_agent::AgentEvent) -> robit_agent::error::Result<()> {
+        Ok(())
+    }
+    async fn request_tool_confirmation(
+        &self,
+        _info: &robit_agent::ToolCallInfo,
+    ) -> robit_agent::error::Result<bool> {
+        Ok(true)
+    }
+}
+
+fn sched_ctx() -> ToolContext {
+    let (done_tx, _done_rx) = tokio::sync::mpsc::channel(1);
+    ToolContext {
+        working_dir: std::path::PathBuf::from("."),
+        memory_dir: std::path::PathBuf::from("."),
+        session_id: "scheduler-test".into(),
+        tool_call_id: "scheduler-call".into(),
+        frontend: Arc::new(NullFrontend),
+        extensions: std::collections::HashMap::<String, Arc<dyn Any + Send + Sync>>::new(),
+        supports_images: false,
+        async_runner: AsyncTaskRunner::new(done_tx),
+        cancel_token: CancellationToken::new(),
+        task_registry: TaskRegistry::new(),
+        schedule: None,
+    }
+}
+
+/// 执行工具并解析 JSON 返回（成功路径；报错即红）
+async fn run_tool<T: Tool>(tool: &T, args: serde_json::Value) -> serde_json::Value {
+    let res = tool.execute(args, &sched_ctx()).await.expect("execute 不应失败");
+    assert!(!res.is_error, "工具意外报错：{}", res.content);
+    serde_json::from_str(&res.content).expect("工具输出必须是 JSON")
 }
 
 // ============================================================================
@@ -852,6 +902,65 @@ async fn held_code_in_watchlist_is_not_double_judged() {
     let kinds: Vec<&str> = rep.new_alerts.iter().map(|a| a.alert_type.as_str()).collect();
     assert_eq!(kinds, vec!["跌破成本"], "持仓形态判定一次，自选侧不重复");
     assert_eq!(fake.quote_calls.load(Ordering::SeqCst), 1); // 仅刷新链一次，自选未单独拉
+}
+
+/// **ADR-0025 链式验收**：智能体经工具写自选 → 判定范围立刻变（不是只有界面改得动）。
+/// 空持仓 + 工具记入 002415（±10%）→ 下一轮按无持仓形态出预警；工具移除 → 此后不再
+/// 判定也不再为该标的拉行情，历史 `alerts` 行与持仓/现金一律不动。
+#[tokio::test]
+async fn agent_watchlist_tools_change_alert_scope() {
+    let s = Store::in_memory().unwrap();
+    s.set_account(&AccountRow {
+        cash: 100_000.0,
+        ..AccountRow::default()
+    })
+    .unwrap();
+    let store: SharedStore = Arc::new(Mutex::new(s));
+
+    let fake = standard_fake();
+    // 现价 9.0 = 跌停线（prev 10.0 × 0.9，含边界）；当日量 5000 = 5× 均量 → 放量
+    *fake.quote.lock().unwrap() = Some(quote_payload(vec![qrow(
+        "sz002415", "002415", "stock", 9.0, 10.0, 5000.0,
+    )]));
+    let core = core_with(store.clone(), fake.clone(), None);
+    let deps = AgentDeps::new(store.clone(), fake.clone());
+
+    // 0) 持仓与自选两池皆空 → 早退：不单独拉行情、不出预警
+    let rep0 = core.tick(sh(29, 10, 30)).await;
+    assert!(rep0.new_alerts.is_empty(), "{:?}", rep0.new_alerts);
+    assert_eq!(fake.quote_calls.load(Ordering::SeqCst), 0);
+
+    // 1) 助理记入自选（名称由行情补齐，limit_pct 留空按板块推断）
+    let out = run_tool(
+        &AddWatchlistTool { deps: deps.clone() },
+        json!({ "items": [{ "code": "sz002415", "name": "海康威视", "kind": "stock", "limit_pct": 10 }] }),
+    )
+    .await;
+    assert_eq!(out["results"][0]["watchlist"]["code"], "002415");
+    assert_eq!(out["results"][0]["created"], true);
+    assert_eq!(out["added"], 1);
+    assert_eq!(lock(&store).watchlist().unwrap().len(), 1);
+
+    let rep1 = core.tick(sh(29, 10, 31)).await;
+    let kinds: Vec<&str> = rep1.new_alerts.iter().map(|a| a.alert_type.as_str()).collect();
+    assert_eq!(
+        kinds,
+        vec!["触及跌停", "放量"],
+        "工具写入即进判定范围（03 §12 无持仓形态）"
+    );
+    assert_eq!(fake.quote_calls.load(Ordering::SeqCst), 1);
+
+    // 2) 助理移除 → 范围同步缩回：本轮不再为该标的拉行情、无新预警
+    run_tool(&RemoveWatchlistTool { deps }, json!({ "code": "002415" })).await;
+    assert!(lock(&store).watchlist().unwrap().is_empty());
+    let rep2 = core.tick(sh(29, 10, 32)).await;
+    assert!(rep2.new_alerts.is_empty(), "移除后不再判定：{:?}", rep2.new_alerts);
+    assert_eq!(fake.quote_calls.load(Ordering::SeqCst), 1, "自选池已空 → 不再单独拉行情");
+
+    // 3) 历史留档与账户事实不受影响（写自选不是账本操作）
+    assert_eq!(lock(&store).list_alerts(None, 50).unwrap().len(), 2, "历史预警保留不动");
+    assert!(lock(&store).holdings().unwrap().is_empty());
+    assert_eq!(lock(&store).account().unwrap().cash, 100_000.0);
 }
 
 // ============================================================================

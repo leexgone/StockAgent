@@ -39,10 +39,13 @@ fn persona_prompt_present_and_opens_with_zimu_identity() {
         "record_trade",
         "整行覆盖",
         "remove_holding",
-        // ADR-0014 文件与 shell 纪律（自动执行语境，软约束是唯一防线）
+        // ADR-0014 文件与 shell 纪律（自动执行语境，软约束是唯一防线）；
+        // ADR-0025 D5 起锚句去载体点名：「只走工具面」替「直写 zimu.db」
         "bash",
         ".env",
-        "直写",
+        "只走工具面",
+        // ADR-0025 D2/D5：自选维护纪律在人格里（读回宣读 + 移除两步确认 + 先问不猜）
+        "自选观察清单",
         // ADR-0022 计划任务纪律（仅 IM 生效 + 自主回合授权不扩张）
         "计划任务",
         "自主回合",
@@ -56,6 +59,16 @@ fn persona_prompt_present_and_opens_with_zimu_identity() {
     // 后以反向断言锁死，防纪律措辞回潮。
     for banned in ["仓位纪律", "超限", "参考线", "降仓", "25%", "35%", "12%"] {
         assert!(!text.contains(banned), "人格提示词不得出现仓位纪律词汇：{banned}");
+    }
+    // ADR-0025 D5（2026-11-30）：人格**零服务信息**——不给库文件名、端点、监听地址、
+    // 端口、环境变量、运行时路径的任何指称。收口路线是「无从得知」而非「写了禁令」：
+    // 一句「别去写那个库」恰好告诉模型存在一个可写的库、以及它叫什么。
+    // 禁词清单单源在 zimu-agent（工具/技能守护同一套，见 tools::MODEL_SURFACE_BANNED）。
+    for leak in zimu_agent::tools::MODEL_SURFACE_BANNED {
+        assert!(
+            !text.contains(leak),
+            "人格提示词泄漏服务信息（ADR-0025 D5）：{leak}"
+        );
     }
 }
 

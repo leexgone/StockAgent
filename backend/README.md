@@ -4,7 +4,7 @@ ADR-0005 定案：axum REST + SSE 托管 React SPA，内网部署，默认不开
 当前包含：`zimu-server`（主服务：`/api/health` + `frontend/dist` 静态托管 +
 Agent SSE 会话 + 持仓录入 API + 行情 API + 预警/快照 API + OpenAPI 契约，
 P2-T3/P4-T1/P4-T4/P4-T5/P4-T7；P2-T5 起桥体消费 robit `robit-web` crate；bin 侧
-启动调度与预警引擎）、`zimu-agent`（P4-T6/T7 agent 应用层：领域工具 13 件（含 ADR-0012/0013 写账本五件、P7-T10 诊断取数 calc_diagnosis；ADR-0024 起纪律出链，calc_discipline 退役）+ robit 标准工具面（ADR-0014，确认关闭自动执行）+
+启动调度与预警引擎）、`zimu-agent`（P4-T6/T7 agent 应用层：领域工具 16 件（含 ADR-0012/0013 写账本五件、P7-T10 诊断取数 calc_diagnosis、ADR-0025 自选三件 get/add/remove_watchlist；ADR-0024 起纪律出链，calc_discipline 退役）+ robit 标准工具面（ADR-0014，确认关闭自动执行）+
 Skill 模板加载 + 与 HTTP API 共用的刷新链服务 + 调度预警引擎 `scheduler`，
 server 与 CLI 共同消费）、`zimu-agent-cli`（Agent 调试 REPL：P2-T2 spike 起，
 P4-T6 换装与 server 相同的领域工具面与 Skill）、`zimu-domain`（P3-T3 领域纯函数库：
@@ -251,6 +251,8 @@ cargo test -p zimu-agent --test scheduler   # 9 项（全离线，FakeApi + 注�
 | `GET /api/watchlist` | 自选全量，加入时间序（added_at, code） |
 | `POST /api/watchlist` | `{"code","name","mkt","kind","limit_pct"?,"sector"?,"note"?}` → 200 行。按 code **upsert 幂等**（重复添加 = 更新元信息/备注，added_at 保留首次值）；市场码非法/名称空 → 400 `bad_input`（B7 显式 mkt） |
 | `DELETE /api/watchlist/{code}` | 移除，返回被移除行；不存在 → 404 `no_watchlist_item`。只动自选表——持仓、预警历史与留档不受影响 |
+
+**智能体半边（ADR-0025，2026-11-30）**：同一张表另有对话入口——`zimu-agent` 领域工具 `get_watchlist` / `add_watchlist` / `remove_watchlist`（`tools/watchlist.rs`）经**同一 store 方法**读写，零新增端点、零契约变更。写侧**支持批量**（`items[]` / `codes[]`，单批 ≤20 按去重后计，`code` 与 `items` 混给拒绝；逐条独立不连坐、缺名称/类型的标的合并一次行情请求、返回 `results[]` 逐条回执；**批内同标的折叠**——同码重复给合并为一条、后给字段覆盖先给、只落库一次，`codes` 去重免假失败）。两处语义差异按 03 §12 成文：界面整行覆盖，工具层**读-合并-写**（未提供的字段保留原值，防 `limit_pct`/`sector` 被顺手清零 → 该标的涨跌停判定无声降级）；`mkt` 永不猜（前缀形态或显式字段，BJ 拒），`name`/`kind` 缺省可由行情行显式字段补齐并在返回 `sources` 标注；写自选 = 预警判定范围变更（非账本），批量移除的确认 = 复述全部待删行 + 一次同意覆盖整批。链式验收：`agent_watchlist_tools_change_alert_scope`（工具记入 → 下一轮出预警；工具移除 → 不再拉行情，历史留档不动）。
 
 ## 持仓录入 API（P4-T1，手工逐笔先行）
 
@@ -587,11 +589,11 @@ crates/zimu-server/         主服务：health + 静态托管 + Agent SSE 会话
                             └─ tests/            market_api.rs 8 项集成（口径等价 + 降级）· contract.rs 3 项契约（文档新鲜度 + 实时响应/28 份样例过 schema）· common/ 共享装置（FakeApi/seed）
 crates/zimu-agent/          agent 应用层（P4-T6/T7）：领域工具 + Skill 加载 + 应用服务 + 调度预警引擎（server/CLI 共用）
                             ├─ lib.rs            AgentDeps（store + market + 日历缓存）与 crate 边界说明
-                            ├─ tools/            领域 13 件（mod.rs register_domain_tools；market/portfolio/advice/diagnosis 四组，portfolio 含 ADR-0012/0013 写账本五件，diagnosis 为 P7-T10 诊断报告取数；ADR-0024 纪律出链后 calc_discipline 退役；robit 标准面经 assembly 内核叠加，ADR-0014）
+                            ├─ tools/            领域 16 件（mod.rs register_domain_tools；market/portfolio/advice/diagnosis/watchlist 五组，portfolio 含 ADR-0012/0013 写账本五件，diagnosis 为 P7-T10 诊断报告取数，watchlist 为 ADR-0025 自选三件（工具层读-合并-写 + 模型面零服务信息，禁词单源 mod.rs MODEL_SURFACE_BANNED）；ADR-0024 纪律出链后 calc_discipline 退役；robit 标准面经 assembly 内核叠加，ADR-0014）
                             ├─ service.rs        refresh_portfolio 刷新链（HTTP 与工具同链；P4-T7 增 detailed 变体供调度器复用——多回 quote 原始行，wire 契约不变）+ SkippedRow/RefreshResponse（server 再导出，契约组件名不变）
                             ├─ scheduler.rs      调度与预警引擎（P4-T7 + B13，03 §12 纯编排：tick(now) 时刻注入可测、盘中轮询判定落 alerts（持仓 + 自选无持仓形态）、日级缓存（kline 量窗口/cb_list）、15:05 快照 + /复盘 触发 + push_log）
                             ├─ skills.rs         Skill 播种源解析（ZIMU_SKILLS_DIR → 仓库根 skills/）+ 应用初始化播种进 <wd>/.robit/skills（缺则播种永不覆盖，ADR-0021）+ robit loader 接线
-                            └─ tests/            tools.rs 33 项（黄金向量端到端/留档/降级/Skill 完整性 + 播种五例（ADR-0021：用户自增/永不覆盖/幂等/源缺失/附属文件）/写账本九例/注册面组成 + schedule 注册（ADR-0022）+ calc_diagnosis 四例（P7-T10：四窗对齐 domain 直算/基准降级三形态/样本不足诚实报错/建议摘要））· scheduler.rs 9 项（模拟盘中触发/去重/空转/降级/盘后链幂等/自选无持仓形态/重叠不双判，全离线）
+                            └─ tests/            tools.rs 50 项（黄金向量端到端/留档/降级/Skill 完整性 + 播种五例（ADR-0021：用户自增/永不覆盖/幂等/源缺失/附属文件）/写账本九例/注册面组成 + schedule 注册（ADR-0022）+ calc_diagnosis 四例（P7-T10：四窗对齐 domain 直算/基准降级三形态/样本不足诚实报错/建议摘要）+ 自选十六例（ADR-0025：空态/行序与 held/前缀拆市场/字段合并保 added_at/行情补齐标来源/缺市场拒/行情挂只判依赖条/北交所与坏代码拒/重叠如实/批量四例（补齐只打一次行情·坏条目不连坐·批内同码折叠·上限与混给拒）/移除批量与去重与缺席指路/软门禁/模型面零服务信息扫描））· scheduler.rs 16 项（模拟盘中触发/去重/空转/降级/盘后链幂等/自选无持仓形态/重叠不双判 + 工具写自选改变判定范围，全离线）
 crates/zimu-agent-cli/      Agent 调试 REPL（P2-T2 起；P4-T6 与 server 同工具面/Skill）
 crates/zimu-domain/         领域纯函数库（P3-T3）：lot/fees/dilution/recalc/discipline/perf/bench（P7-T10 基准对齐）/vol_synth/price_limit/advice（P4-T6 打分）/alert（P4-T7 预警判定）
                             └─ tests/golden.rs     黄金向量 runner（读仓库根 fixtures/golden/，11 组 122 用例）

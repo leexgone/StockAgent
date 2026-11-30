@@ -18,7 +18,7 @@
 use std::any::Any;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
@@ -32,7 +32,7 @@ use robit_ai::RobitConfig;
 use serde_json::{json, Value};
 use tokio_util::sync::CancellationToken;
 use zimu_agent::skills::{load_zimu_skills, runtime_skills_dir, seed_system_skills_from};
-use zimu_agent::tools::{register_domain_tools, AdjustCashTool, CalcAdviceTool, CalcDiagnosisTool, FinalizeAdviceTool, GetHoldingsTool, GetQuoteTool, GetTradesTool, MarketStatusTool, RecordTradeTool, RefreshQuotesTool, RemoveHoldingTool, SimulateTradeTool, UpsertHoldingTool};
+use zimu_agent::tools::{register_domain_tools, AddWatchlistTool, AdjustCashTool, CalcAdviceTool, CalcDiagnosisTool, FinalizeAdviceTool, GetHoldingsTool, GetQuoteTool, GetTradesTool, GetWatchlistTool, MarketStatusTool, RecordTradeTool, RefreshQuotesTool, RemoveHoldingTool, RemoveWatchlistTool, SimulateTradeTool, UpsertHoldingTool};
 use zimu_agent::{AgentDeps, SharedStore};
 use zimu_market::clock::now_shanghai;
 use zimu_market::error::{MarketError, MarketResult};
@@ -42,7 +42,7 @@ use zimu_market::models::{
 };
 use zimu_market::MarketApi;
 use zimu_domain::Side;
-use zimu_store::{AccountRow, EquitySnapshotRow, NewAdvice, NewHoldingMeta, Store, TradeRequest};
+use zimu_store::{AccountRow, EquitySnapshotRow, NewAdvice, NewHoldingMeta, NewWatchlist, Store, TradeRequest};
 
 // ============================================================================
 // FakeApi —— MarketApi 注入点（sidecar 替身）
@@ -56,6 +56,8 @@ struct FakeApi {
     sector_map: Mutex<Option<SectorMapPayload>>,
     /// sidecar 整机开关：true = 全部端点 Unavailable（模拟 sidecar 挂了）
     down: AtomicBool,
+    /// quote 调用计数（ADR-0025 批量用例断言「补齐只打一次合并请求」）
+    quote_calls: AtomicUsize,
 }
 
 impl FakeApi {
@@ -98,9 +100,17 @@ impl MarketApi for FakeApi {
             rest: serde_json::Map::new(),
         })
     }
-    async fn quote(&self, _symbols: &[String]) -> MarketResult<QuotePayload> {
+    async fn quote(&self, symbols: &[String]) -> MarketResult<QuotePayload> {
+        self.quote_calls.fetch_add(1, Ordering::SeqCst);
         match self.quote.lock().unwrap().clone() {
-            Some(p) if !self.down.load(Ordering::SeqCst) => Ok(p),
+            Some(p) if !self.down.load(Ordering::SeqCst) => {
+                // 逐 symbol 过滤返回（批量用例据此断言「一次请求拿多标的」真的传进去了）
+                let want: Vec<&str> = symbols.iter().map(|s| s.as_str()).collect();
+                let mut payload = p.clone();
+                payload.quotes.retain(|r| want.contains(&r.symbol.as_str()));
+                payload.count = payload.quotes.len();
+                Ok(payload)
+            }
             _ => self.unavailable("quote"),
         }
     }
@@ -1169,7 +1179,7 @@ fn seed_from_synthetic_source_copies_aux_files_and_skips_existing() {
 }
 
 // ============================================================================
-// 注册面组成（ADR-0014：robit 标准面 + 领域 13 件，ADR-0024 纪律出链）
+// 注册面组成（ADR-0014：robit 标准面 + 领域 16 件，ADR-0024 纪律出链、ADR-0025 自选三件）
 // ============================================================================
 
 /// 空配置装置：无 provider/image/vision → 条件件（generate_image/read_image）
@@ -1214,7 +1224,7 @@ fn standard_surface_plus_domain_composition_per_adr_0014() {
         assert!(names.contains(&t), "领域面缺 {t}，实有 {names:?}");
     }
     assert!(names.contains(&"send_file"), "IM 发文件工具缺位，实有 {names:?}");
-    assert_eq!(names.len(), 24, "空配置下应恰 10 标准 + 13 领域 + send_file，实有 {names:?}");
+    assert_eq!(names.len(), 27, "空配置下应恰 10 标准 + 16 领域 + send_file，实有 {names:?}");
 }
 
 /// ADR-0022：`[app.schedule] enabled=true` 注册计划任务四件，且不受 standard_tools
@@ -1497,4 +1507,499 @@ async fn calc_diagnosis_recent_advice_new_first_and_trimmed() {
     // 摘要裁剪：不含 dims/discipline_refs/risks 大件
     assert!(recent[0].get("dims").is_none() && recent[0].get("risks").is_none());
     assert_eq!(recent[0]["stop"].as_f64().unwrap(), 9.2);
+}
+
+// ============================================================================
+// 自选观察清单（ADR-0025）：get/add/remove 三件 + 模型面服务信息卫生
+// ============================================================================
+
+/// 实时行情载荷（自选批量用例：`(symbol, code, mkt, kind, name)` 元组列表；
+/// 价格与断言无关，name/kind 才是补齐来源）
+fn quote_rows(rows: &[(&str, &str, &str, &str, &str)]) -> QuotePayload {
+    QuotePayload {
+        as_of: "2026-11-30T14:30:00+08:00".into(),
+        count: rows.len(),
+        degraded: false,
+        attempts: vec![],
+        quotes: rows
+            .iter()
+            .map(|(symbol, code, mkt, kind, name)| QuoteRow {
+                symbol: (*symbol).into(),
+                code: (*code).into(),
+                mkt: (*mkt).into(),
+                kind: (*kind).into(),
+                name: Some((*name).into()),
+                price: Some(30.0),
+                prev: Some(29.5),
+                open: None,
+                high: None,
+                low: None,
+                volume: Some(1000.0),
+                amount: None,
+                chg_pct: Some(1.7),
+                date: Some("2026-11-30".into()),
+                time: Some("14:30:00".into()),
+                status: QuoteStatus::Ok,
+                source: Some("fake_hq".into()),
+            })
+            .collect(),
+    }
+}
+
+fn new_watch(
+    code: &str,
+    name: &str,
+    mkt: &str,
+    kind: zimu_domain::Kind,
+    limit_pct: Option<i64>,
+    sector: &str,
+    note: &str,
+) -> NewWatchlist {
+    NewWatchlist {
+        code: code.into(),
+        name: name.into(),
+        mkt: mkt.into(),
+        kind,
+        limit_pct,
+        sector: sector.into(),
+        note: note.into(),
+    }
+}
+
+/// 模型可见面禁词扫描（ADR-0025 D5：单源清单见 `tools::MODEL_SURFACE_BANNED`）
+fn assert_no_service_leak(text: &str, what: &str) {
+    for word in zimu_agent::tools::MODEL_SURFACE_BANNED {
+        assert!(
+            !text.contains(word),
+            "{what} 泄漏服务信息「{word}」（ADR-0025 D5）：{text}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn get_watchlist_empty_reports_honestly_and_points_to_tools() {
+    let tool = GetWatchlistTool { deps: deps_with(seeded_store(), FakeApi::arc()) };
+    let out = exec(&tool, json!({})).await;
+    assert_eq!(out["count"], 0);
+    assert!(out["watchlist"].as_array().unwrap().is_empty());
+    let note = out["note"].as_str().unwrap();
+    assert!(note.contains("空的"), "{note}");
+    assert_no_service_leak(note, "get_watchlist 空态 note");
+}
+
+#[tokio::test]
+async fn get_watchlist_rows_follow_added_order_and_flag_held() {
+    let store = seeded_store();
+    {
+        let s = zimu_agent::lock(&store);
+        // 600519 已在 seeded_store 持仓里 → 自选重叠行应标 held=true
+        s.add_watchlist(&new_watch("002415", "海康威视", "SZ", zimu_domain::Kind::Stock, None, "电子", "AI 视觉"), "2026-10-29 10:00").unwrap();
+        s.add_watchlist(&new_watch("601899", "紫金矿业", "SH", zimu_domain::Kind::Stock, None, "", ""), "2026-10-30 09:00").unwrap();
+        s.add_watchlist(&new_watch("600519", "贵州茅台", "SH", zimu_domain::Kind::Stock, Some(10), "白酒", "重叠行"), "2026-10-31 09:00").unwrap();
+    }
+    let out = exec(&GetWatchlistTool { deps: deps_with(store, FakeApi::arc()) }, json!({})).await;
+    assert_eq!(out["count"], 3);
+    let rows = out["watchlist"].as_array().unwrap();
+    // 行序 = added_at, code（store ORDER BY 透传，与界面同一把尺）
+    assert_eq!(rows[0]["code"], "002415");
+    assert_eq!(rows[1]["code"], "601899");
+    assert_eq!(rows[2]["code"], "600519");
+    assert_eq!(rows[0]["held"], false, "纯观察标的");
+    assert_eq!(rows[2]["held"], true, "重叠代码标 held，并解释判定按持仓形态走");
+    assert!(rows[2]["note"].as_str().unwrap().contains("重叠行"));
+    assert_no_service_leak(&out.to_string(), "get_watchlist 返回");
+}
+
+/// 批量返回统一是 `results[]`（单条也给一条），逐条回执形状
+fn first_result(out: &Value) -> &Value {
+    assert_eq!(out["count"], 1, "单条调用的 results 应恰一条：{out}");
+    &out["results"][0]
+}
+
+#[tokio::test]
+async fn add_watchlist_prefix_form_derives_market_and_creates_row() {
+    let store = seeded_store();
+    let fake = FakeApi::arc();
+    fake.set_quote(quote_rows(&[("sz002415", "002415", "SZ", "stock", "海康威视")]));
+    let tool = AddWatchlistTool { deps: deps_with(store.clone(), fake) };
+
+    let out = exec(&tool, json!({ "code": "sz002415", "kind": "stock", "note": "AI 视觉商业化" })).await;
+    let r = first_result(&out);
+    assert_eq!(r["ok"], true);
+    assert_eq!(r["created"], true);
+    assert_eq!(r["code"], "002415", "前缀只作市场来源，入库仍是裸代码");
+    assert_eq!(r["watchlist"]["mkt"], "SZ");
+    assert_eq!(r["watchlist"]["name"], "海康威视", "名称由行情补齐");
+    assert_eq!(r["watchlist"]["sector"], "", "未给字段不被凭空填值");
+    assert_eq!(r["sources"]["name"], "quote");
+    let note = out["note"].as_str().unwrap();
+    assert!(note.contains("预警范围"), "{note}");
+    assert_no_service_leak(note, "add_watchlist 成功 note");
+
+    let rows = zimu_agent::lock(&store).watchlist().unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].added_at.len(), 16, "added_at = 上海 'YYYY-MM-DD HH:MM'");
+}
+
+/// **ADR-0025 D3 的钉子**：重复添加只给要改的字段，未提供的必须原样保留
+/// （`limit_pct` 被顺手清零 = 该标的涨跌停判定无声降级）
+#[tokio::test]
+async fn add_watchlist_merges_untouched_fields_and_keeps_added_at() {
+    let store = seeded_store();
+    let first = {
+        let s = zimu_agent::lock(&store);
+        s.add_watchlist(&new_watch("002415", "海康威视", "SZ", zimu_domain::Kind::Stock, Some(10), "电子", "旧备注"), "2026-10-29 10:00").unwrap()
+    };
+    let fake = FakeApi::arc();
+    fake.set_quote(quote_rows(&[("sz002415", "002415", "SZ", "stock", "不该被用到的名字")]));
+    let tool = AddWatchlistTool { deps: deps_with(store.clone(), fake.clone()) };
+
+    let out = exec(&tool, json!({ "code": "002415", "note": "改备注一件事" })).await;
+    let r = first_result(&out);
+    assert_eq!(r["created"], false);
+    let row = &r["watchlist"];
+    assert_eq!(row["note"], "改备注一件事", "显式给出的字段生效");
+    assert_eq!(row["name"], "海康威视", "未给 → 保留现值（不用行情名顶掉）");
+    assert_eq!(row["limit_pct"], 10, "未给 → 涨跌停比例原样保留（D3 核心断言）");
+    assert_eq!(row["sector"], "电子", "未给 → 行业原样保留");
+    assert_eq!(row["added_at"], first.added_at, "upsert 不刷新加入时间");
+    let merged = r["merged"].as_array().unwrap();
+    for kept in ["name", "kind", "limit_pct", "sector"] {
+        assert!(merged.iter().any(|v| v == kept), "merged 应报告保留的字段 {kept}：{merged:?}");
+    }
+    assert!(r["sources"].as_object().unwrap().is_empty(), "现值齐备时不打行情补齐");
+    assert_eq!(fake.quote_calls.load(Ordering::SeqCst), 0, "字段齐备不该打行情");
+    assert!(out["note"].as_str().unwrap().contains("整行"), "{:?}", out["note"]);
+
+    // 库里的行同样没被清零
+    let stored = zimu_agent::lock(&store).watchlist().unwrap();
+    assert_eq!(stored[0].limit_pct, Some(10));
+    assert_eq!(stored[0].sector, "电子");
+}
+
+#[tokio::test]
+async fn add_watchlist_fills_name_and_kind_from_quote_with_source_label() {
+    let store = seeded_store();
+    let fake = FakeApi::arc();
+    fake.set_quote(quote_rows(&[("sz300750", "300750", "SZ", "stock", "宁德时代")]));
+    let tool = AddWatchlistTool { deps: deps_with(store, fake) };
+
+    let out = exec(&tool, json!({ "code": "sz300750" })).await;
+    let r = first_result(&out);
+    assert_eq!(r["watchlist"]["name"], "宁德时代");
+    assert_eq!(r["watchlist"]["kind"], "stock");
+    assert_eq!(r["sources"]["name"], "quote");
+    assert_eq!(r["sources"]["kind"], "quote");
+    // 逐条 note 讲来源与未配置比例的降级，全局 note 讲预警范围
+    assert!(r["note"].as_str().unwrap().contains("行情数据补齐"), "{r}");
+    assert!(r["note"].as_str().unwrap().contains("板块推断"), "{r}");
+    assert!(out["note"].as_str().unwrap().contains("预警范围"), "{:?}", out["note"]);
+}
+
+/// **批量核心断言**：多条缺名称/类型 → **合并成一次**行情请求（不是逐条打 sidecar）
+#[tokio::test]
+async fn add_watchlist_batch_supplements_all_items_with_single_quote_call() {
+    let store = seeded_store();
+    let fake = FakeApi::arc();
+    fake.set_quote(quote_rows(&[
+        ("sz002415", "002415", "SZ", "stock", "海康威视"),
+        ("sz300750", "300750", "SZ", "stock", "宁德时代"),
+        ("sh601899", "601899", "SH", "stock", "紫金矿业"),
+    ]));
+    let tool = AddWatchlistTool { deps: deps_with(store.clone(), fake.clone()) };
+
+    let out = exec(
+        &tool,
+        json!({ "items": [
+            { "code": "sz002415", "note": "AI 视觉" },
+            { "code": "sz300750", "sector": "电池" },
+            { "code": "sh601899", "limit_pct": 10 }
+        ] }),
+    )
+    .await;
+    assert_eq!(out["added"], 3);
+    assert_eq!(out["failed"], 0);
+    assert_eq!(fake.quote_calls.load(Ordering::SeqCst), 1, "批量补齐只打一次合并请求");
+    let results = out["results"].as_array().unwrap();
+    assert_eq!(results.len(), 3);
+    assert_eq!(results[0]["watchlist"]["name"], "海康威视");
+    assert_eq!(results[1]["watchlist"]["name"], "宁德时代");
+    assert_eq!(results[2]["watchlist"]["name"], "紫金矿业");
+    assert_eq!(results[2]["watchlist"]["limit_pct"], 10, "逐条字段互不串台");
+    assert_eq!(results[1]["watchlist"]["sector"], "电池");
+    assert!(results.iter().all(|r| r["ok"] == json!(true)));
+    assert!(out["note"].as_str().unwrap().contains("逐行"), "{:?}", out["note"]);
+    assert_eq!(zimu_agent::lock(&store).watchlist().unwrap().len(), 3);
+}
+
+/// 批量不连坐：坏代码/北交所/缺市场各自标错，好条目照写
+#[tokio::test]
+async fn add_watchlist_batch_isolates_failures() {
+    let store = seeded_store();
+    let fake = FakeApi::arc();
+    fake.set_quote(quote_rows(&[("sz002415", "002415", "SZ", "stock", "海康威视")]));
+    let tool = AddWatchlistTool { deps: deps_with(store.clone(), fake) };
+
+    let out = exec(
+        &tool,
+        json!({ "items": [
+            { "code": "bj830799", "name": "北交所票", "kind": "stock" },
+            { "code": "12345", "name": "五位代码", "kind": "stock" },
+            { "code": "600000", "name": "浦发银行", "kind": "stock" },
+            { "code": "sz002415", "name": "海康威视", "kind": "stock", "note": "好条目" }
+        ] }),
+    )
+    .await;
+    let results = out["results"].as_array().unwrap();
+    assert!(results[0]["error"].as_str().unwrap().contains("北交所"), "{:?}", results[0]);
+    assert!(results[1]["error"].as_str().unwrap().contains("6 位数字"), "{:?}", results[1]);
+    assert!(results[2]["error"].as_str().unwrap().contains("市场"), "B7 不猜市场：{:?}", results[2]);
+    assert_eq!(results[3]["ok"], true);
+    assert_eq!(out["added"], 1);
+    assert_eq!(out["failed"], 3);
+    assert!(out["note"].as_str().unwrap().contains("不连坐"), "{:?}", out["note"]);
+
+    let rows = zimu_agent::lock(&store).watchlist().unwrap();
+    assert_eq!(rows.len(), 1, "只有好条目落库");
+    assert_eq!(rows[0].code, "002415");
+}
+
+#[tokio::test]
+async fn add_watchlist_quote_down_fails_dependent_items_only() {
+    // 行情不可达：需要补齐名称/类型的条目如实报行情降级；字段齐备的条目照写
+    let store = seeded_store();
+    let tool = AddWatchlistTool { deps: deps_with(store.clone(), FakeApi::arc()) };
+    let out = exec(
+        &tool,
+        json!({ "items": [
+            { "code": "sz002415" },
+            { "code": "sh601899", "name": "紫金矿业", "kind": "stock" }
+        ] }),
+    )
+    .await;
+    let results = out["results"].as_array().unwrap();
+    assert_eq!(results[0]["ok"], false);
+    assert!(results[0]["error"].as_str().unwrap().contains("行情"), "{:?}", results[0]);
+    assert_eq!(results[1]["ok"], true);
+    assert_no_service_leak(&out.to_string(), "行情降级批量返回");
+
+    let rows = zimu_agent::lock(&store).watchlist().unwrap();
+    assert_eq!(rows.len(), 1, "拒绝路径不得留下半成品行");
+    assert_eq!(rows[0].code, "601899");
+}
+
+/// 同标的在一批里出现两次 → 折叠成一条（后给字段覆盖先给），**不得**把先写进去的
+/// `limit_pct`/`sector` 按「新建」清空（折叠前的形状是第二条自相残杀）
+#[tokio::test]
+async fn add_watchlist_batch_folds_duplicate_code() {
+    let store = seeded_store();
+    let tool = AddWatchlistTool { deps: deps_with(store.clone(), FakeApi::arc()) };
+
+    let out = exec(
+        &tool,
+        json!({ "items": [
+            { "code": "sz002415", "name": "海康威视", "kind": "stock", "limit_pct": 10, "sector": "电子" },
+            { "code": "002415", "note": "折叠进来的备注" }
+        ] }),
+    )
+    .await;
+    assert_eq!(out["count"], 1, "同码折叠为一条：{out}");
+    assert_eq!(out["results"][0]["ok"], true);
+    let row = &out["results"][0]["watchlist"];
+    assert_eq!(row["mkt"], "SZ", "首条给的市场不被第二条的裸代码冲掉");
+    assert_eq!(row["limit_pct"], 10);
+    assert_eq!(row["sector"], "电子");
+    assert_eq!(row["name"], "海康威视");
+    assert_eq!(row["note"], "折叠进来的备注", "后给的显式字段生效");
+    let rows = zimu_agent::lock(&store).watchlist().unwrap();
+    assert_eq!(rows.len(), 1);
+}
+
+#[tokio::test]
+async fn remove_watchlist_dedupes_repeated_code() {
+    let store = seeded_store();
+    {
+        let s = zimu_agent::lock(&store);
+        s.add_watchlist(&new_watch("601899", "紫金矿业", "SH", zimu_domain::Kind::Stock, None, "", ""), "2026-10-30 09:00").unwrap();
+    }
+    let tool = RemoveWatchlistTool { deps: deps_with(store.clone(), FakeApi::arc()) };
+    let out = exec(&tool, json!({ "codes": ["601899", "sz601899", "601899"] })).await;
+    assert_eq!(out["count"], 1, "同码重复给不产生第二条假失败：{out}");
+    assert_eq!(out["removed"], 1);
+    assert_eq!(out["failed"], 0);
+}
+
+#[tokio::test]
+async fn add_watchlist_rejects_over_cap_and_mixed_forms() {
+    let tool = AddWatchlistTool { deps: deps_with(seeded_store(), FakeApi::arc()) };
+
+    let big: Vec<Value> = (0..21).map(|i| json!({ "code": format!("6000{i:02}") })).collect();
+    let over = exec_err(&tool, json!({ "items": big })).await;
+    assert!(over.contains("20") && over.contains("分批"), "{over}");
+
+    let mixed = exec_err(&tool, json!({ "code": "600519", "items": [{ "code": "002415" }] })).await;
+    assert!(mixed.contains("二选一"), "{mixed}");
+
+    let empty = exec_err(&tool, json!({})).await;
+    assert!(empty.contains("缺少标的"), "{empty}");
+}
+
+#[tokio::test]
+async fn add_watchlist_bare_code_without_market_is_refused_not_guessed() {
+    // B7：市场不按代码首字母猜（深市 ETF 会以 5 开头）
+    let tool = AddWatchlistTool { deps: deps_with(seeded_store(), FakeApi::arc()) };
+    let out = exec(&tool, json!({ "code": "002415", "name": "海康威视", "kind": "stock" })).await;
+    let r = first_result(&out);
+    assert_eq!(r["ok"], false);
+    assert!(r["error"].as_str().unwrap().contains("市场"), "{r}");
+    assert_no_service_leak(&out.to_string(), "缺市场拒绝话术");
+}
+
+#[tokio::test]
+async fn add_watchlist_rejects_bj_market_and_malformed_shape() {
+    let fake = FakeApi::arc();
+    fake.set_quote(quote_rows(&[("sz002415", "002415", "SZ", "stock", "海康威视")]));
+    let tool = AddWatchlistTool { deps: deps_with(seeded_store(), fake) };
+
+    let bj = exec(&tool, json!({ "code": "bj830799", "name": "某北交所票", "kind": "stock" })).await;
+    assert!(bj["results"][0]["error"].as_str().unwrap().contains("北交所"), "{bj}");
+
+    let short = exec(&tool, json!({ "code": "12345", "mkt": "SH", "name": "坏代码", "kind": "stock" })).await;
+    assert!(short["results"][0]["error"].as_str().unwrap().contains("6 位数字"), "{short}");
+
+    let bad_mkt = exec(&tool, json!({ "code": "600519", "mkt": "BJ", "name": "坏市场", "kind": "stock" })).await;
+    assert!(bad_mkt["results"][0]["error"].as_str().unwrap().contains("SH / SZ"), "{bad_mkt}");
+
+    // 类型取值不在词汇表内 → 整批参数拒绝（schema 级，不是逐条）
+    let bad_kind = exec_err(&tool, json!({ "code": "600519", "mkt": "SH", "name": "坏类型", "kind": "futures" })).await;
+    assert!(bad_kind.contains("参数不符"), "{bad_kind}");
+}
+
+#[tokio::test]
+async fn add_watchlist_on_held_code_is_allowed_with_honest_note() {
+    let store = seeded_store();
+    let fake = FakeApi::arc();
+    fake.set_quote(quote_rows(&[("sh600519", "600519", "SH", "stock", "贵州茅台")]));
+    let tool = AddWatchlistTool { deps: deps_with(store.clone(), fake) };
+
+    let out = exec(&tool, json!({ "code": "sh600519", "name": "贵州茅台", "kind": "stock" })).await;
+    let r = first_result(&out);
+    assert_eq!(r["ok"], true);
+    assert_eq!(r["watchlist"]["held"], true);
+    assert!(
+        r["note"].as_str().unwrap().contains("已在持仓"),
+        "重叠情形必须逐条如实说明判定形态归属：{r}"
+    );
+    // 写入不影响持仓与现金（自选不是账本）
+    let agg = zimu_agent::lock(&store).portfolio().unwrap().agg.total_assets;
+    assert!(agg > 0.0);
+}
+
+#[tokio::test]
+async fn remove_watchlist_batch_reports_each_and_absence_isolated() {
+    let store = seeded_store();
+    {
+        let s = zimu_agent::lock(&store);
+        s.add_watchlist(&new_watch("601899", "紫金矿业", "SH", zimu_domain::Kind::Stock, Some(10), "有色", "观察"), "2026-10-30 09:00").unwrap();
+        s.add_watchlist(&new_watch("002415", "海康威视", "SZ", zimu_domain::Kind::Stock, None, "电子", "AI 视觉"), "2026-10-29 10:00").unwrap();
+    }
+    let tool = RemoveWatchlistTool { deps: deps_with(store.clone(), FakeApi::arc()) };
+
+    // 批量：两条在册（含前缀形态）+ 一条不在册 → 逐条回执、不连坐
+    let out = exec(&tool, json!({ "codes": ["601899", "sz002415", "999999"] })).await;
+    assert_eq!(out["removed"], 2);
+    assert_eq!(out["failed"], 1);
+    let results = out["results"].as_array().unwrap();
+    assert_eq!(results[0]["removed"]["code"], "601899");
+    assert_eq!(results[1]["removed"]["code"], "002415", "前缀形态同样接受");
+    assert_eq!(results[2]["ok"], false);
+    let miss = results[2]["error"].as_str().unwrap();
+    assert!(miss.contains("自选里没有") && miss.contains("get_watchlist"), "{miss}");
+    let note = out["note"].as_str().unwrap();
+    assert!(note.contains("不再产生预警") && note.contains("留档保留"), "{note}");
+    assert_no_service_leak(note, "remove_watchlist 批量 note");
+    assert!(zimu_agent::lock(&store).watchlist().unwrap().is_empty());
+
+    // 单条形态照旧 + 全批失败话术
+    let empty = exec(&tool, json!({ "code": "601899" })).await;
+    assert_eq!(empty["removed"], 0);
+    assert!(empty["note"].as_str().unwrap().contains("一条都没删掉"), "{:?}", empty["note"]);
+
+    let over: Vec<Value> = (0..21).map(|i| json!(format!("6000{i:02}"))).collect();
+    let cap = exec_err(&tool, json!({ "codes": over })).await;
+    assert!(cap.contains("20") && cap.contains("复述"), "{cap}");
+
+    let mixed = exec_err(&tool, json!({ "code": "601899", "codes": ["002415"] })).await;
+    assert!(mixed.contains("二选一"), "{mixed}");
+}
+
+/// ADR-0025 D2：自选三件取软门禁（自动落库 + 读回），与写账本五件同形态
+#[test]
+fn watchlist_tools_are_auto_commit_per_adr_0025() {
+    let deps = deps_with(seeded_store(), FakeApi::arc());
+    assert!(!GetWatchlistTool { deps: deps.clone() }.requires_confirmation());
+    assert!(!AddWatchlistTool { deps: deps.clone() }.requires_confirmation());
+    assert!(!RemoveWatchlistTool { deps }.requires_confirmation());
+}
+
+/// **ADR-0025 D5**：模型可见面零服务信息——16 件领域工具的 description / 参数
+/// schema 与四份技能模板正文（逐回合注入模型）都不得出现库文件名、端点、监听地址、
+/// 端口、环境变量、运行时路径的指称。收口路线是「无从得知」，不是「写了禁令」。
+#[test]
+fn model_surface_has_no_service_internals() {
+    let deps = deps_with(seeded_store(), FakeApi::arc());
+    let mut scanned: Vec<(String, String)> = Vec::new();
+    macro_rules! scan {
+        ($tool:expr) => {{
+            let t = $tool;
+            scanned.push((format!("{} description", t.name()), t.description().to_string()));
+            scanned.push((format!("{} schema", t.name()), t.parameters_schema().to_string()));
+        }};
+    }
+    scan!(MarketStatusTool { deps: deps.clone() });
+    scan!(GetQuoteTool { deps: deps.clone() });
+    scan!(GetHoldingsTool { deps: deps.clone() });
+    scan!(SimulateTradeTool { deps: deps.clone() });
+    scan!(RecordTradeTool { deps: deps.clone() });
+    scan!(AdjustCashTool { deps: deps.clone() });
+    scan!(GetTradesTool { deps: deps.clone() });
+    scan!(UpsertHoldingTool { deps: deps.clone() });
+    scan!(RemoveHoldingTool { deps: deps.clone() });
+    scan!(RefreshQuotesTool { deps: deps.clone() });
+    scan!(CalcAdviceTool { deps: deps.clone() });
+    scan!(FinalizeAdviceTool { deps: deps.clone() });
+    scan!(CalcDiagnosisTool { deps: deps.clone() });
+    scan!(GetWatchlistTool { deps: deps.clone() });
+    scan!(AddWatchlistTool { deps: deps.clone() });
+    scan!(RemoveWatchlistTool { deps });
+
+    // 覆盖面自适：扫描的工具名集合必须与 DOMAIN_TOOL_NAMES 完全一致（漏一件即红）
+    let mut names: Vec<&str> = scanned.iter().map(|(n, _)| n.split(' ').next().unwrap()).collect();
+    names.sort_unstable();
+    names.dedup();
+    let mut expected: Vec<&str> = zimu_agent::tools::DOMAIN_TOOL_NAMES.to_vec();
+    expected.sort_unstable();
+    assert_eq!(names, expected, "扫描面与领域工具清单不一致");
+
+    for (what, text) in &scanned {
+        assert_no_service_leak(text, what);
+    }
+
+    // 技能模板正文与 frontmatter 同样在模型可见面上（ADR-0021 播种、逐回合注入）
+    let wd = temp_working_dir("hygiene");
+    let (skills, errors) = load_zimu_skills(&wd);
+    assert!(errors.is_empty(), "Skill 加载错误：{errors:?}");
+    assert!(!skills.is_empty(), "未加载到系统技能，卫生扫描失去意义");
+    for s in &skills {
+        let fm = &s.frontmatter;
+        let text = format!(
+            "{}\n{}\n{}\n{}",
+            fm.name,
+            fm.description,
+            fm.tools_required.join(" "),
+            s.content
+        );
+        assert_no_service_leak(&text, &format!("技能 {}", fm.name));
+    }
+    let _ = std::fs::remove_dir_all(&wd);
 }
