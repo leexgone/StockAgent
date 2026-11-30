@@ -235,7 +235,7 @@ fn holding_edit_error_response(e: HoldingEditError) -> Response {
 #[derive(serde::Deserialize, ToSchema)]
 pub struct HoldingEditRequest {
     pub name: String,
-    /// 'SH' | 'SZ'（显式字段，B7；北交所不在当前范围）
+    /// 'SH' | 'SZ' | 'BJ'（显式字段，B7；北交所自 ADR-0027 起入账）
     pub mkt: String,
     pub kind: Kind,
     #[serde(default)]

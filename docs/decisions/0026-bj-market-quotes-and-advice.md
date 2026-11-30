@@ -1,6 +1,6 @@
 # 0026 · 北交所进入行情与建议链（第一步）：±30% 入表，入账与预警另案
 
-- **状态**：接受
+- **状态**：接受（存储侧边界已由 [0027](./0027-bj-full-support.md) 扩展；§2 口径与 sidecar 路由原样有效）
 - **日期**：2026-11-30
 - **决策者**：主人拍板（先做第一步：查询与建议；存储侧完整支持待另案），Claude 协作实现
 - **关联**：ADR-0025（自选工具面，本轮的 BJ 拒绝句保留）、`03` §2 / §12 / §13、`07` C17（新建）
@@ -48,4 +48,9 @@
 - sidecar 把 bj 归入 stock 链后，`/kline` 对北交所的**复权口径**（`adjusted: qfq`）沿用 A 股股票那条链的算法；东财/新浪对 920 号段的前复权一致性我们只抽过一天的样本，未在实盘长窗口上核过。若发现复权异常，属 `04` 附录 B 的源侧问题，不在本件口径内。
 - 行业映射（ADR-0016 新浪行业板）是否收录北交所标的未测；不在映射里的标的 `sector` 恒空。这只影响「入自选之后」的画像，故本件无感。
 
-**以后要改回来得动哪里**：`zimu-domain::price_limit::limit_pct` 与 `frontend/src/domain/price_limit.ts::limitPct` 的 BJ 分支、`fixtures/golden/price_limit.json` 五条用例与 `notes`、`datafetch/zimu_datafetch/symbols.py::infer_kind`、`datafetch/tests/test_symbols.py` 两用例、`03` §2 北交所行与覆盖段、`zimu-market/src/symbols.rs` 注释、`zimu-agent/tests/tools.rs` 三例 BJ 用例；置本 ADR 已取代。完整支持（第二步）见 `07` C17：表重建迁移 + 界面 mkt 选项 + 契约枚举 + 预警覆盖实测。
+**以后要改回来得动哪里**：`zimu-domain::price_limit::limit_pct` 与 `frontend/src/domain/price_limit.ts::limitPct` 的 BJ 分支、`fixtures/golden/price_limit.json` 五条用例与 `notes`、`datafetch/zimu_datafetch/symbols.py::infer_kind`、`datafetch/tests/test_symbols.py` 两用例、`03` §2 北交所行与覆盖段、`zimu-market/src/symbols.rs` 注释、`zimu-agent/tests/tools.rs` 三例 BJ 用例；置本 ADR 已取代。
+
+## 补记（同日，2026-11-30）
+
+1. **D4 的「存储侧刻意不动」已由 [ADR-0027](./0027-bj-full-support.md) 推翻**：主人拍板要完整管理北交所持仓。第二步落地内容 = schema v6 表重建迁移（放宽 `holdings`/`watchlist` 的 `mkt` CHECK 到 `SH|SZ|BJ`）、`symbol_of` 放行 BJ、工具面与界面 mkt 三项、预警判定覆盖 BJ。**本件仍然成立的部分**：§2 的 ±30% 口径、sidecar 把 bj 并入 stock 日线链、以及「第一步零迁移、可独立回退」这一步棋本身——分批让联网实测（三源实时 + 双源日线 + 行业板覆盖）先于不可逆的表重建发生。本件状态改为**已扩展（by 0027）**，原文不回改。
+2. **B20 已执行**（同批发现、同批落地，与第二步合成一个 commit——两件事在 `03` §2 / 黄金向量 / 两侧实现上文件级重叠，按 hunk 拆两个 commit 会让中间态不可编译）：查证北交所风险警示规则时顺带发现 2026-07-06 沪深北交易新规把**主板 ST/\*ST 从 ±5% 提到 ±10%**，本仓库 §2 仍是 5%。按「先改 `03` 与 fixtures、再改两侧实现」的顺序完成：§2 主板行改写、`lp-stock-main-st` 期望 5 → 10、两侧实现的主板分支去掉 `st` 分叉（参数改名 `_st` 保留签名）、并补写「首日类无涨跌幅场景不特判，靠 `prev` 缺失自然降级」段。北交所风险警示同 30% 不受影响（本件 D1 原样成立）。第二步（入账/自选/预警/界面）见 [ADR-0027](./0027-bj-full-support.md)，已落地。

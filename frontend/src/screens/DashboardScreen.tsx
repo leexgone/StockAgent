@@ -714,6 +714,7 @@ export default function DashboardScreen({ now }: { now: Date }) {
                   <select className="select" value={form.mkt} onChange={(e) => setForm((f) => ({ ...f, mkt: e.target.value }))}>
                     <option value="SH">SH · 沪</option>
                     <option value="SZ">SZ · 深</option>
+                    <option value="BJ">BJ · 北交所</option>
                   </select>
                 ))}
                 {field("类型", (

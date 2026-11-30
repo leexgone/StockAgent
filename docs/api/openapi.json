@@ -2554,7 +2554,7 @@
           },
           "mkt": {
             "type": "string",
-            "description": "'SH' | 'SZ'（显式字段，B7；北交所不在当前范围）"
+            "description": "'SH' | 'SZ' | 'BJ'（显式字段，B7；北交所自 ADR-0027 起入账）"
           },
           "name": {
             "type": "string"
@@ -2722,7 +2722,7 @@
           },
           "mkt": {
             "type": "string",
-            "description": "'SH' | 'SZ'"
+            "description": "'SH' | 'SZ' | 'BJ'（北交所自 ADR-0027 起入账）"
           },
           "name": {
             "type": "string"
@@ -2993,7 +2993,7 @@
           },
           "mkt": {
             "type": "string",
-            "description": "'SH' | 'SZ'"
+            "description": "'SH' | 'SZ' | 'BJ'（北交所自 ADR-0027 起入账）"
           },
           "name": {
             "type": "string"
@@ -3036,7 +3036,7 @@
           },
           "mkt": {
             "type": "string",
-            "description": "'SH' | 'SZ'"
+            "description": "'SH' | 'SZ' | 'BJ'（北交所自 ADR-0027 起入账）"
           },
           "name": {
             "type": "string"
@@ -3773,7 +3773,7 @@
           },
           "mkt": {
             "type": "string",
-            "description": "'SH' | 'SZ'（显式字段，不按代码首字母猜——B7）"
+            "description": "'SH' | 'SZ' | 'BJ'（北交所自 ADR-0027 起入账；显式字段，不按代码首字母猜——B7）"
           },
           "name": {
             "type": "string"

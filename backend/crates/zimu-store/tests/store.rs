@@ -764,9 +764,10 @@ fn watchlist_upsert_remove_and_validation() {
     assert_eq!(all[0].code, "002415"); // 10:00 先加入
     assert_eq!(all[1].code, "601899"); // 11:00 后加入
 
-    // 校验：市场码非法 → BadInput（B7 显式 mkt，不按代码猜）
+    // 校验：市场码非法 → BadInput（B7 显式 mkt，不按代码猜）。
+    // BJ 自 ADR-0027（schema v6）起是合法取值，故这里用 HK 做非法样本。
     assert!(matches!(
-        s.add_watchlist(&watch("002415", "海康威视", "BJ"), "x"),
+        s.add_watchlist(&watch("002415", "海康威视", "HK"), "x"),
         Err(WatchlistError::BadInput(_))
     ));
     // 名称非空校验
@@ -779,6 +780,11 @@ fn watchlist_upsert_remove_and_validation() {
     assert!(s.remove_watchlist("002415").unwrap().is_some());
     assert!(s.remove_watchlist("002415").unwrap().is_none());
     assert_eq!(s.watchlist().unwrap().len(), 1);
+
+    // 北交所可入自选（ADR-0027 / schema v6：CHECK 放宽到 SH|SZ|BJ）
+    let bj = s.add_watchlist(&watch("920953", "国子软件", "BJ"), "2026-11-30 10:00").unwrap();
+    assert_eq!(bj.mkt, "BJ");
+    assert_eq!(s.watchlist().unwrap().len(), 2);
 }
 
 #[test]
@@ -815,6 +821,94 @@ fn watchlist_migrates_v1_db_to_v2() {
     assert_eq!(s.watchlist().unwrap().len(), 1);
     s.upsert_holding(&up("600519", "贵州茅台", 100, 1400.0), "2026-11-01 10:00").unwrap();
     assert_eq!(s.holding_edits(10).unwrap().len(), 1);
+    let _ = std::fs::remove_file(&path);
+}
+
+/// ADR-0027（schema v6）：仓库首个**非纯增列**迁移——SQLite 改不了 CHECK，放宽
+/// `mkt` 取值域只能重建表。验收：老库自动前进、旧数据逐行保留（含行情字段与
+/// limit_pct）、CHECK 放宽后北交所三条写入路径都可用。
+#[test]
+fn v5_db_rebuilds_mkt_check_and_accepts_bj() {
+    let dir = std::env::temp_dir().join(format!("zimu-store-mig6-{}", std::process::id()));
+    let _ = std::fs::create_dir_all(&dir);
+    let path = dir.join("mig-v5.db");
+    let _ = std::fs::remove_file(&path);
+    let path_s = path.to_str().expect("临时路径是合法 UTF-8");
+
+    // 1) 先用当前版建库并塞数据（含行情字段与 limit_pct）
+    {
+        let s = Store::open(path_s).unwrap();
+        s.set_account(&AccountRow { cash: 88_000.0, ..AccountRow::default() }).unwrap();
+        s.upsert_holding(&up("600519", "贵州茅台", 100, 1400.0), "2026-11-01 10:00").unwrap();
+        s.add_watchlist(&watch("002415", "海康威视", "SZ"), "2026-10-29 10:00").unwrap();
+    }
+    // 2) 合成 v5 老库：两张表退回旧 CHECK（只允许 SH/SZ）+ 版本号回拨
+    {
+        let conn = rusqlite::Connection::open(&path).unwrap();
+        conn.execute_batch(
+            "CREATE TABLE holdings_v5 (
+               code TEXT PRIMARY KEY, name TEXT NOT NULL,
+               mkt TEXT NOT NULL CHECK (mkt IN ('SH','SZ')),
+               kind TEXT NOT NULL CHECK (kind IN ('stock','etf','cb')),
+               sector TEXT NOT NULL DEFAULT '', shares INTEGER NOT NULL CHECK (shares > 0),
+               cost REAL NOT NULL, price REAL, prev REAL, limit_pct INTEGER,
+               updated_at TEXT NOT NULL);
+             INSERT INTO holdings_v5
+               SELECT code,name,mkt,kind,sector,shares,cost,price,prev,limit_pct,updated_at FROM holdings;
+             DROP TABLE holdings;
+             ALTER TABLE holdings_v5 RENAME TO holdings;
+             CREATE TABLE watchlist_v5 (
+               code TEXT PRIMARY KEY, name TEXT NOT NULL,
+               mkt TEXT NOT NULL CHECK (mkt IN ('SH','SZ')),
+               kind TEXT NOT NULL CHECK (kind IN ('stock','etf','cb')),
+               limit_pct INTEGER, sector TEXT NOT NULL DEFAULT '', note TEXT NOT NULL DEFAULT '',
+               added_at TEXT NOT NULL);
+             INSERT INTO watchlist_v5
+               SELECT code,name,mkt,kind,limit_pct,sector,note,added_at FROM watchlist;
+             DROP TABLE watchlist;
+             ALTER TABLE watchlist_v5 RENAME TO watchlist;
+             PRAGMA user_version = 5;",
+        )
+        .unwrap();
+        // 旧库确实拒北交所（否则本测试证明不了 CHECK 被放宽）
+        let err = conn.execute(
+            "INSERT INTO watchlist (code,name,mkt,kind,limit_pct,sector,note,added_at)
+             VALUES ('920953','国子软件','BJ','stock',30,'','','x')",
+            [],
+        );
+        assert!(err.is_err(), "v5 老库应因 CHECK 拒绝 BJ：{err:?}");
+    }
+    // 3) 重新打开 → 自动前进到 v6
+    let s = Store::open(path_s).unwrap();
+    assert_eq!(s.version().unwrap(), zimu_store::CURRENT_VERSION);
+
+    // 旧数据逐行保留（含行情字段 / limit_pct / added_at）
+    let h = s.holdings().unwrap();
+    assert_eq!(h.len(), 1);
+    assert_eq!(h[0].code, "600519");
+    assert_eq!(h[0].mkt, "SH");
+    assert_eq!(h[0].shares, 100);
+    assert!((h[0].cost - 1400.0).abs() < 1e-9);
+    assert!((s.account().unwrap().cash - 88_000.0).abs() < 1e-9, "现金不属重建范围，必须不动");
+    let w = s.watchlist().unwrap();
+    assert_eq!(w.len(), 1);
+    assert_eq!(w[0].added_at, "2026-10-29 10:00");
+    assert_eq!(w[0].limit_pct, Some(10));
+
+    // CHECK 放宽后北交所三条写入路径全部可用（直接维护 / 自选 / 交易建仓）
+    let mut bj_up = up("920953", "国子软件", 100, 20.0);
+    bj_up.mkt = "BJ".into();
+    bj_up.limit_pct = Some(30);
+    s.upsert_holding(&bj_up, "2026-11-30 10:00").unwrap();
+    s.add_watchlist(&watch("920953", "国子软件", "BJ"), "2026-11-30 10:05").unwrap();
+    let mut bj_meta = meta(("833171", "碧雅"), Kind::Stock, None, Some(30));
+    bj_meta.mkt = "BJ".into();
+    s.record_trade(&buy("833171", 100, 12.0, bj_meta)).unwrap();
+
+    let rows = s.holdings().unwrap();
+    assert_eq!(rows.iter().filter(|r| r.mkt == "BJ").count(), 2);
+    assert_eq!(s.watchlist().unwrap().len(), 2);
+    assert_eq!(s.trades(10).unwrap().len(), 1, "北交所建仓正常写流水");
     let _ = std::fs::remove_file(&path);
 }
 
@@ -913,7 +1007,7 @@ fn upsert_bad_inputs_rejected() {
     let cases: Vec<HoldingUpsert> = vec![
         up("60051", "五位代码", 100, 10.0),                    // 代码非 6 位
         up("60051a", "含字母", 100, 10.0),                      // 非数字
-        { let mut r = up("600519", "北交所", 100, 10.0); r.mkt = "BJ".into(); r },
+        { let mut r = up("600519", "港股", 100, 10.0); r.mkt = "HK".into(); r },  // BJ 自 ADR-0027 起合法，改用 HK 做非法样本
         up("600519", "  ", 100, 10.0),                          // 名称空
         up("600519", "零股数", 0, 10.0),                        // shares < 1
         up("600519", "负成本", 100, -1.0),                      // cost < 0

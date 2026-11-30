@@ -81,15 +81,11 @@ fn kind_from_quote(row: &QuoteRow) -> Option<Kind> {
     serde_json::from_value::<Kind>(json!(row.kind)).ok()
 }
 
-/// 代码清洗：接受前缀形态（拆出市场）；返回 `(code, 前缀给出的市场, 是否北交所)`
-fn parse_code(raw: &str) -> (String, Option<String>, bool) {
+/// 代码清洗：接受 `sh/sz/bj` 前缀形态（拆出市场）；返回 `(code, 前缀给出的市场)`
+fn parse_code(raw: &str) -> (String, Option<String>) {
     match split_prefixed(raw) {
-        Some((p, c)) => (
-            c.to_string(),
-            Some(p.to_ascii_uppercase()),
-            p.eq_ignore_ascii_case("bj"),
-        ),
-        None => (raw.trim().to_string(), None, false),
+        Some((p, c)) => (c.to_string(), Some(p.to_ascii_uppercase())),
+        None => (raw.trim().to_string(), None),
     }
 }
 
@@ -145,7 +141,7 @@ fn fold_duplicates(reqs: Vec<AddItem>) -> Vec<AddItem> {
     let mut by_key: HashMap<String, AddItem> = HashMap::new();
     for req in reqs {
         let raw = req.code.trim().to_string();
-        let (digits, _, _) = parse_code(&raw);
+        let (digits, _) = parse_code(&raw);
         let key = if code_is_well_formed(&digits) { digits } else { raw.clone() };
         if let Some(prev) = by_key.get_mut(&key) {
             if !req.name.trim().is_empty() {
@@ -192,7 +188,7 @@ fn normalize_codes(args: &Value) -> Result<Vec<String>, String> {
     let list: Vec<String> = list
         .into_iter()
         .filter(|raw| {
-            let (digits, _, _) = parse_code(raw);
+            let (digits, _) = parse_code(raw);
             let key = if code_is_well_formed(&digits) { digits } else { raw.trim().to_string() };
             seen.insert(key)
         })
@@ -342,13 +338,13 @@ impl Tool for AddWatchlistTool {
     fn description(&self) -> &str {
         concat!(
             "把标的加入主人的自选观察清单，或更新已有行；**支持批量**。参数：一只给 ",
-            "code（6 位数字，或 sh/sz 前缀完整形态如 sh600519——前缀即市场）；多只给 ",
+            "code（6 位数字，或 sh/sz/bj 前缀完整形态如 sh600519、bj920953——前缀即市场）；多只给 ",
             "items=[{code, name?, mkt?, kind?, limit_pct?, sector?, note?}]（逐条各给字段，",
             "一次最多 20 条，超出会拒绝并要求分批；code 与 items 二选一）。",
             "**按代码幂等**：已存在则更新，加入时间保留首次值。**只提供要改的字段**——未给出的",
             "一律保留原值（本工具不清空任何字段，要清空走界面整行覆盖），所以改备注不会顺手",
-            "清掉涨跌停比例与行业。mkt(SH|SZ) 裸代码时必须给，不按代码首字母猜市场；北交所标的",
-            "暂不入自选（行情与建议可先查，入账等存储侧放开另案）；",
+            "清掉涨跌停比例与行业。mkt(SH|SZ|BJ) 裸代码时必须给，不按代码首字母猜市场——",
+            "北交所标的用 BJ 或 bj 前缀（920/83/43 号段），涨跌停按 30% 判定；",
             "name / kind 不给时用现值，现值也没有则由行情数据补齐（缺的标的合并成一次行情请求，",
             "返回的 sources 标注来源）。limit_pct 不给 = 保留原值，新建留空按板块推断",
             "（ETF 常推不出 → 该标的不参与涨跌停判定）。",
@@ -362,9 +358,9 @@ impl Tool for AddWatchlistTool {
         json!({
             "type": "object",
             "properties": {
-                "code": { "type": "string", "description": "单只标的：6 位数字，或带市场前缀的完整形态（sh600519 / sz002415）。与 items 二选一" },
+                "code": { "type": "string", "description": "单只标的：6 位数字，或带市场前缀的完整形态（sh600519 / sz002415 / bj920953）。与 items 二选一" },
                 "name": { "type": "string", "description": "名称（可不给：有现值用现值，否则由行情补齐）——单条形态用" },
-                "mkt":  { "type": "string", "enum": ["SH", "SZ"], "description": "市场；给了前缀形态可省，裸代码必须给（不按代码猜）" },
+                "mkt":  { "type": "string", "enum": ["SH", "SZ", "BJ"], "description": "市场；给了前缀形态可省，裸代码必须给（不按代码猜）。BJ = 北交所" },
                 "kind": { "type": "string", "enum": ["stock", "etf", "cb"], "description": "类型；不给时用现值或行情补齐（类型决定涨跌停推断与转债类判定）" },
                 "limit_pct": { "type": ["integer", "null"], "description": "涨跌停 %（如 10 / 20）；不给 = 保留原值，新建留空按板块推断" },
                 "sector": { "type": "string", "description": "行业（不给 = 保留原值）" },
@@ -378,7 +374,7 @@ impl Tool for AddWatchlistTool {
                         "properties": {
                             "code": { "type": "string" },
                             "name": { "type": "string" },
-                            "mkt": { "type": "string", "enum": ["SH", "SZ"] },
+                            "mkt": { "type": "string", "enum": ["SH", "SZ", "BJ"] },
                             "kind": { "type": "string", "enum": ["stock", "etf", "cb"] },
                             "limit_pct": { "type": ["integer", "null"] },
                             "sector": { "type": "string" },
@@ -420,7 +416,7 @@ impl Tool for AddWatchlistTool {
         let mut drafts: Vec<Draft> = Vec::with_capacity(reqs.len());
         for req in &reqs {
             let raw = req.code.trim().to_string();
-            let (code, prefix_mkt, bj) = parse_code(&raw);
+            let (code, prefix_mkt) = parse_code(&raw);
             let fail = |msg: String| Draft {
                 code: raw.clone(),
                 mkt: String::new(),
@@ -434,24 +430,16 @@ impl Tool for AddWatchlistTool {
                 need_symbol: None,
                 error: Some(msg),
             };
-            if bj {
-                drafts.push(fail(
-                    "自选观察清单暂不支持北交所标的（市场只认 SH / SZ）；它的行情与建议可以先查，\
-                     入自选等存储侧放开后再记"
-                        .to_string(),
-                ));
-                continue;
-            }
             if !code_is_well_formed(&code) {
                 drafts.push(fail(format!(
-                    "{raw}：代码要 6 位数字（可带 sh/sz 前缀）——先跟用户确认代码，不要猜"
+                    "{raw}：代码要 6 位数字（可带 sh/sz/bj 前缀）——先跟用户确认代码，不要猜"
                 )));
                 continue;
             }
             let arg_mkt = req.mkt.trim().to_ascii_uppercase();
-            if !arg_mkt.is_empty() && arg_mkt != "SH" && arg_mkt != "SZ" {
+            if !arg_mkt.is_empty() && arg_mkt != "SH" && arg_mkt != "SZ" && arg_mkt != "BJ" {
                 drafts.push(fail(format!(
-                    "市场码非法：{}（只接受 SH / SZ；北交所标的暂不支持自选观察）",
+                    "市场码非法：{}（只接受 SH / SZ / BJ）",
                     req.mkt.trim()
                 )));
                 continue;
@@ -465,8 +453,8 @@ impl Tool for AddWatchlistTool {
                 Some(m) => m,
                 None => {
                     drafts.push(fail(format!(
-                        "{code}：缺市场。请给 SH / SZ，或用 sh{code} / sz{code} 前缀形态——\
-                         市场不按代码首字母猜（深市 ETF 会以 5 开头），先问用户属于沪市还是深市"
+                        "{code}：缺市场。请给 SH / SZ / BJ，或用 sh{code} / sz{code} / bj{code} 前缀形态——\
+                         市场不按代码首字母猜（深市 ETF 会以 5 开头），先问用户属于哪个市场"
                     )));
                     continue;
                 }
@@ -520,7 +508,7 @@ impl Tool for AddWatchlistTool {
                     Some(sym) => Some(sym),
                     None => {
                         drafts.push(fail(format!(
-                            "{code}：市场码拼不出查询代码（应为 SH / SZ）"
+                            "{code}：市场码拼不出查询代码（应为 SH / SZ / BJ）"
                         )));
                         continue;
                     }
@@ -733,7 +721,7 @@ impl Tool for RemoveWatchlistTool {
     fn description(&self) -> &str {
         concat!(
             "把标的从自选观察清单移除，**支持批量**。参数：一只给 code，多只给 codes 数组",
-            "（一次最多 20 条，超出会拒绝并要求分批）；两者二选一。代码可带 sh/sz 前缀。",
+            "（一次最多 20 条，超出会拒绝并要求分批）；两者二选一。代码可带 sh/sz/bj 前缀。",
             "**对话内两步确认**：调用前先向用户复述将被移除的**全部**行（代码/名称/市场/类型/",
             "行业/备注，取自 get_watchlist 现值）与后果，得到一次明确同意即覆盖整批；",
             "用户只点名其中几只时就只删那几只，不要顺手清掉没被点名的行。",
@@ -747,7 +735,7 @@ impl Tool for RemoveWatchlistTool {
         json!({
             "type": "object",
             "properties": {
-                "code": { "type": "string", "description": "要移出自选的单只代码（6 位数字，可带 sh/sz 前缀）。与 codes 二选一" },
+                "code": { "type": "string", "description": "要移出自选的单只代码（6 位数字，可带 sh/sz/bj 前缀）。与 codes 二选一" },
                 "codes": {
                     "type": "array",
                     "description": "批量形态：要移除的代码列表（一次最多 20 条，逐条独立回执）",
@@ -778,15 +766,15 @@ impl Tool for RemoveWatchlistTool {
             let raw = raw.trim().to_string();
             if raw.is_empty() {
                 results.push(json!({
-                    "code": raw, "ok": false, "error": "空代码——需要 code（6 位数字，可带 sh/sz 前缀）",
+                    "code": raw, "ok": false, "error": "空代码——需要 code（6 位数字，可带 sh/sz/bj 前缀）",
                 }));
                 continue;
             }
-            let (code, _, bj) = parse_code(&raw);
-            if bj || !code_is_well_formed(&code) {
+            let (code, _) = parse_code(&raw);
+            if !code_is_well_formed(&code) {
                 results.push(json!({
                     "code": raw, "ok": false,
-                    "error": "代码要 6 位数字（可带 sh/sz 前缀），北交所标的本就不在自选观察范围内",
+                    "error": "代码要 6 位数字（可带 sh/sz/bj 前缀）",
                 }));
                 continue;
             }

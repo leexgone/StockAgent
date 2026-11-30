@@ -477,16 +477,33 @@ async fn live_responses_and_samples_pass_schema() {
     assert_eq!(b["error"], json!("no_watchlist_item"));
     check(&doc, "error_no_watchlist_item", "delete", "/api/watchlist/{code}", 404, &b);
 
-    // 400：市场码非法（B7 显式 mkt，不按代码猜）
+    // 400：市场码非法（B7 显式 mkt，不按代码猜）。BJ 自 ADR-0027 起是合法市场，
+    // 非法样本改用港股
     let (s, b) = post(
         &http,
         &base,
         "/api/watchlist",
-        json!({"code": "000001", "name": "测试", "mkt": "BJ", "kind": "stock"}),
+        json!({"code": "000001", "name": "测试", "mkt": "HK", "kind": "stock"}),
     )
     .await;
     assert_eq!(s, 400);
     assert_eq!(b["error"], json!("bad_input"));
+
+    // 200：北交所入自选（ADR-0027 / schema v6 放宽 mkt CHECK 到 SH|SZ|BJ）
+    let (s, b) = post(
+        &http,
+        &base,
+        "/api/watchlist",
+        json!({"code": "920953", "name": "国子软件", "mkt": "BJ", "kind": "stock",
+               "limit_pct": 30, "note": "北交所观察"}),
+    )
+    .await;
+    assert_eq!(s, 200);
+    assert_eq!(b["mkt"], json!("BJ"));
+    assert_eq!(b["limit_pct"], json!(30));
+    check(&doc, "watchlist_add", "post", "/api/watchlist", 200, &b);
+    let (s, _) = delete(&http, &base, "/api/watchlist/920953").await;
+    assert_eq!(s, 200, "BJ 行可正常移除（同一 CRUD 面）");
 
     // ---- 持仓直接维护面（ADR-0009 / 03 §13：快照校正）----
     // upsert 新建：奇零股 150（lot 校验只约束委托路径）；响应 = 维护后组合全景

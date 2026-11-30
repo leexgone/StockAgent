@@ -27,7 +27,9 @@ use zimu_domain::{Kind, Side};
 
 /// schema 版本（PRAGMA user_version）。新增迁移在 `MIGRATIONS` 尾部追加，
 /// 永不修改已发布版本的 SQL——迁移只前进（P4-T2 迁移机制约定）。
-pub const CURRENT_VERSION: i64 = 5;
+/// v6（ADR-0027，2026-11-30）是**首个非纯增列迁移**：SQLite 不能 ALTER CHECK，
+/// 放宽 `mkt` 取值域只能重建表（新表 → INSERT SELECT → DROP → RENAME，同一事务内）。
+pub const CURRENT_VERSION: i64 = 6;
 
 const MIGRATIONS: &[(i64, &str)] = &[(
     1,
@@ -207,6 +209,49 @@ CREATE TABLE channel_bindings (
 ALTER TABLE advice_history ADD COLUMN discipline_refs TEXT;
 "#,
     ),
+    (
+        6,
+        r#"
+-- ADR-0027（2026-11-30，北交所完整支持第二步）：`mkt` 取值域 SH|SZ → SH|SZ|BJ。
+-- SQLite 改不了 CHECK 约束，只能重建表（12 步法：新表 → 拷数据 → 删旧 → 改名），
+-- 整个 v6 在 migrate() 的**同一事务**内执行，任一步失败整体回滚，老库原地不动。
+-- 两张表都没有被外键引用（trades.holding_code 显式不是 FK），DROP 不受约束阻挡；
+-- 也没有二级索引（只有 PK），改名后无需重建索引。
+-- 除 CHECK 外列定义与 v1/v2 逐字一致——本迁移不改任何口径，只放宽取值域。
+CREATE TABLE holdings_v6 (
+  code       TEXT PRIMARY KEY,
+  name       TEXT NOT NULL,
+  mkt        TEXT NOT NULL CHECK (mkt IN ('SH','SZ','BJ')), -- 显式字段，不按代码首字母猜（B7）；BJ = 北交所（ADR-0027）
+  kind       TEXT NOT NULL CHECK (kind IN ('stock','etf','cb')),
+  sector     TEXT NOT NULL DEFAULT '',
+  shares     INTEGER NOT NULL CHECK (shares > 0),      -- 任意整数股；奇零股必须存得下（B12）
+  cost       REAL NOT NULL,                            -- 摊薄成本（03 §4 口径）
+  price      REAL,                                     -- 行情字段：P4-T4 填充；清仓前成交占位
+  prev       REAL,                                     -- 昨收：≤0/空 = 无行情，跳过涨跌停拦截（03 §2）
+  limit_pct  INTEGER,                                  -- 比例是标的属性，行情源自动填充（03 §2；北交所 30）
+  updated_at TEXT NOT NULL
+);
+INSERT INTO holdings_v6 (code, name, mkt, kind, sector, shares, cost, price, prev, limit_pct, updated_at)
+  SELECT code, name, mkt, kind, sector, shares, cost, price, prev, limit_pct, updated_at FROM holdings;
+DROP TABLE holdings;
+ALTER TABLE holdings_v6 RENAME TO holdings;
+
+CREATE TABLE watchlist_v6 (
+  code       TEXT PRIMARY KEY,
+  name       TEXT NOT NULL,
+  mkt        TEXT NOT NULL CHECK (mkt IN ('SH','SZ','BJ')),
+  kind       TEXT NOT NULL CHECK (kind IN ('stock','etf','cb')),
+  limit_pct  INTEGER,
+  sector     TEXT NOT NULL DEFAULT '',
+  note       TEXT NOT NULL DEFAULT '',
+  added_at   TEXT NOT NULL
+);
+INSERT INTO watchlist_v6 (code, name, mkt, kind, limit_pct, sector, note, added_at)
+  SELECT code, name, mkt, kind, limit_pct, sector, note, added_at FROM watchlist;
+DROP TABLE watchlist;
+ALTER TABLE watchlist_v6 RENAME TO watchlist;
+"#,
+    ),
 ];
 
 // ============================================================================
@@ -302,7 +347,7 @@ pub struct TradeRow {
 #[derive(Debug, Clone, Deserialize, ToSchema)]
 pub struct NewHoldingMeta {
     pub name: String,
-    /// 'SH' | 'SZ'
+    /// 'SH' | 'SZ' | 'BJ'（北交所自 ADR-0027 起入账）
     pub mkt: String,
     pub kind: Kind,
     #[serde(default)]
@@ -830,8 +875,8 @@ impl Store {
                 let meta = req.meta.clone().ok_or(RecordError::NeedMeta {
                     code: req.code.clone(),
                 })?;
-                if meta.mkt != "SH" && meta.mkt != "SZ" {
-                    return bad(format!("市场码非法：{}（应为 SH/SZ）", meta.mkt));
+                if meta.mkt != "SH" && meta.mkt != "SZ" && meta.mkt != "BJ" {
+                    return bad(format!("市场码非法：{}（应为 SH/SZ/BJ）", meta.mkt));
                 }
                 (meta.kind, 0, 0.0, RowState::New(meta))
             }
@@ -1469,7 +1514,7 @@ impl Store {
 pub struct WatchlistRow {
     pub code: String,
     pub name: String,
-    /// 'SH' | 'SZ'（显式字段，不按代码首字母猜——B7）
+    /// 'SH' | 'SZ' | 'BJ'（北交所自 ADR-0027 起入账；显式字段，不按代码首字母猜——B7）
     pub mkt: String,
     pub kind: Kind,
     /// §2 比例是标的属性（ETF 无法由代码推断 → 数据层配置；同 holdings.limit_pct 语义）
@@ -1486,7 +1531,7 @@ pub struct WatchlistRow {
 pub struct NewWatchlist {
     pub code: String,
     pub name: String,
-    /// 'SH' | 'SZ'
+    /// 'SH' | 'SZ' | 'BJ'（北交所自 ADR-0027 起入账）
     pub mkt: String,
     pub kind: Kind,
     #[serde(default)]
@@ -1546,9 +1591,9 @@ impl Store {
         if w.name.trim().is_empty() {
             return Err(WatchlistError::BadInput("name 不能为空".into()));
         }
-        if w.mkt != "SH" && w.mkt != "SZ" {
+        if w.mkt != "SH" && w.mkt != "SZ" && w.mkt != "BJ" {
             return Err(WatchlistError::BadInput(format!(
-                "市场码非法：{}（应为 SH/SZ）",
+                "市场码非法：{}（应为 SH/SZ/BJ）",
                 w.mkt
             )));
         }
@@ -1662,7 +1707,7 @@ impl EditOp {
 pub struct HoldingSnapshot {
     pub code: String,
     pub name: String,
-    /// 'SH' | 'SZ'
+    /// 'SH' | 'SZ' | 'BJ'（北交所自 ADR-0027 起入账）
     pub mkt: String,
     pub kind: Kind,
     pub sector: String,
@@ -1708,7 +1753,7 @@ pub struct HoldingEditRow {
 pub struct HoldingUpsert {
     pub code: String,
     pub name: String,
-    /// 'SH' | 'SZ'（显式字段，B7）
+    /// 'SH' | 'SZ' | 'BJ'（北交所自 ADR-0027 起入账；显式字段，B7）
     pub mkt: String,
     pub kind: Kind,
     pub sector: String,
@@ -1914,7 +1959,7 @@ impl Store {
             .map_err(|e| HoldingEditError::Store(e.to_string()))
     }
 
-    /// 03 §13 校验：6 位数字代码、SH/SZ、名称非空、shares ≥ 1（允许奇零）、
+    /// 03 §13 校验：6 位数字代码、SH/SZ/BJ、名称非空、shares ≥ 1（允许奇零）、
     /// cost ≥ 0、limit_pct 为正。**不套 lot 与涨跌停**（校正不是委托）。
     fn validate_upsert(&self, req: &HoldingUpsert) -> std::result::Result<(), HoldingEditError> {
         let bad = |m: String| Err(HoldingEditError::BadInput(m));
@@ -1924,8 +1969,8 @@ impl Store {
         if req.name.trim().is_empty() {
             return bad("name 不能为空".into());
         }
-        if req.mkt != "SH" && req.mkt != "SZ" {
-            return bad(format!("市场码非法：{}（应为 SH/SZ）", req.mkt));
+        if req.mkt != "SH" && req.mkt != "SZ" && req.mkt != "BJ" {
+            return bad(format!("市场码非法：{}（应为 SH/SZ/BJ）", req.mkt));
         }
         if req.shares < 1 {
             return bad(format!("shares 需 ≥ 1（允许奇零股；当前 {}）", req.shares));

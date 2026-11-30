@@ -128,7 +128,7 @@ impl Tool for SimulateTradeTool {
             "整手与可卖数量校验、涨跌停区间校验（有昨收才拦）、",
             "费用三分项（佣金/印花税/过户费，A 股口径）、摊薄成本或已实现盈亏与现金变化、非拦截性警告（如单票占比偏高）。",
             "参数：code、side（buy/sell）、qty 股数、price 成交价、note 可选；",
-            "标的未持有且要买入时必须给 meta {name, mkt: SH|SZ, kind: stock|etf|cb, sector, prev?, limit_pct?}。",
+            "标的未持有且要买入时必须给 meta {name, mkt: SH|SZ|BJ, kind: stock|etf|cb, sector, prev?, limit_pct?}。",
         )
     }
 
@@ -143,10 +143,10 @@ impl Tool for SimulateTradeTool {
                 "note": { "type": "string", "description": "备注（可选）" },
                 "meta": {
                     "type": "object",
-                    "description": "首笔建仓必带：{name, mkt: SH|SZ, kind: stock|etf|cb, sector, prev?, limit_pct?}",
+                    "description": "首笔建仓必带：{name, mkt: SH|SZ|BJ, kind: stock|etf|cb, sector, prev?, limit_pct?}",
                     "properties": {
                         "name": { "type": "string" },
-                        "mkt": { "type": "string", "enum": ["SH", "SZ"] },
+                        "mkt": { "type": "string", "enum": ["SH", "SZ", "BJ"] },
                         "kind": { "type": "string", "enum": ["stock", "etf", "cb"] },
                         "sector": { "type": "string" },
                         "prev": { "type": ["number", "null"] },
@@ -220,7 +220,7 @@ impl Tool for RecordTradeTool {
             "③ 账本只增不改——录错先 get_trades 定位原笔，向用户说明后反向一笔冲正（note 注明「冲正 #原id」），",
             "绝不承诺删除重记。",
             "参数：code、side（buy/sell）、qty 股数、price 成交价、note 可选；",
-            "标的未持有且要买入时必须给 meta {name, mkt: SH|SZ, kind: stock|etf|cb, sector, prev?, limit_pct?}。",
+            "标的未持有且要买入时必须给 meta {name, mkt: SH|SZ|BJ, kind: stock|etf|cb, sector, prev?, limit_pct?}。",
         )
     }
 
@@ -236,10 +236,10 @@ impl Tool for RecordTradeTool {
                 "note": { "type": "string", "description": "备注（可选；工具会自动追加来源标记）" },
                 "meta": {
                     "type": "object",
-                    "description": "首笔建仓必带：{name, mkt: SH|SZ, kind: stock|etf|cb, sector, prev?, limit_pct?}",
+                    "description": "首笔建仓必带：{name, mkt: SH|SZ|BJ, kind: stock|etf|cb, sector, prev?, limit_pct?}",
                     "properties": {
                         "name": { "type": "string" },
-                        "mkt": { "type": "string", "enum": ["SH", "SZ"] },
+                        "mkt": { "type": "string", "enum": ["SH", "SZ", "BJ"] },
                         "kind": { "type": "string", "enum": ["stock", "etf", "cb"] },
                         "sector": { "type": "string" },
                         "prev": { "type": ["number", "null"] },
@@ -440,7 +440,7 @@ fn holding_edit_err(e: HoldingEditError) -> ToolResult {
 struct UpsertArgs {
     code: String,
     name: String,
-    /// 'SH' | 'SZ'（显式字段不按代码猜，B7）
+    /// 'SH' | 'SZ' | 'BJ'（显式字段不按代码猜，B7；北交所自 ADR-0027 起入账）
     mkt: String,
     kind: zimu_domain::Kind,
     #[serde(default)]
@@ -474,7 +474,7 @@ impl Tool for UpsertHoldingTool {
             "price/prev 行情字段不可改（归刷新链）。",
             "三不动：现金、交易流水、已实现盈亏均不变（现金校正另走 adjust_cash）。",
             "审计痕自动记录（before/after 行快照 + 来源标记）。幂等：与现值逐位一致则不写库不留痕。",
-            "参数：code、name、mkt(SH|SZ)、kind(stock|etf|cb)、shares、cost 必填；sector、limit_pct、note 可选。",
+            "参数：code、name、mkt(SH|SZ|BJ)、kind(stock|etf|cb)、shares、cost 必填；sector、limit_pct、note 可选。",
         )
     }
 
@@ -484,7 +484,7 @@ impl Tool for UpsertHoldingTool {
             "properties": {
                 "code": { "type": "string", "description": "标的代码（6 位数字）" },
                 "name": { "type": "string", "description": "标的名称（非空）" },
-                "mkt": { "type": "string", "enum": ["SH", "SZ"], "description": "市场（显式给出，不按代码猜）" },
+                "mkt": { "type": "string", "enum": ["SH", "SZ", "BJ"], "description": "市场（显式给出，不按代码猜；BJ = 北交所）" },
                 "kind": { "type": "string", "enum": ["stock", "etf", "cb"], "description": "标的类型" },
                 "sector": { "type": "string", "description": "行业（整行覆盖：不改也要原样带回）" },
                 "shares": { "type": "integer", "description": "股数/张数（≥1 任意整数，允许奇零股）" },
@@ -510,7 +510,7 @@ impl Tool for UpsertHoldingTool {
             Ok(a) => a,
             Err(e) => {
                 return Ok(ToolResult::error(format!(
-                    "参数不符：{e}。需要 code、name、mkt(SH|SZ)、kind(stock|etf|cb)、shares 整数≥1、cost ≥0；整行覆盖——先 get_holdings 读现值，未变字段原样带回"
+                    "参数不符：{e}。需要 code、name、mkt(SH|SZ|BJ)、kind(stock|etf|cb)、shares 整数≥1、cost ≥0；整行覆盖——先 get_holdings 读现值，未变字段原样带回"
                 )))
             }
         };

@@ -963,6 +963,49 @@ async fn agent_watchlist_tools_change_alert_scope() {
     assert_eq!(lock(&store).account().unwrap().cash, 100_000.0);
 }
 
+/// 北交所进预警链（ADR-0027 第二步）：`symbol_of` 放行 BJ 后，自选侧按 §2 的
+/// **30% 带**判定——跌停线 21.84 × 0.7 = 15.288 → 15.29（含边界）。
+/// 若仍按 10% 判，15.29 不会触发；这条断言就是「30% 真的生效」的钉子。
+#[tokio::test]
+async fn bj_watchlist_alerts_use_30pct_band() {
+    let s = Store::in_memory().unwrap();
+    s.set_account(&AccountRow {
+        cash: 50_000.0,
+        ..AccountRow::default()
+    })
+    .unwrap();
+    s.add_watchlist(
+        &NewWatchlist {
+            code: "920953".into(),
+            name: "国子软件".into(),
+            mkt: "BJ".into(),
+            kind: zimu_domain::Kind::Stock,
+            limit_pct: Some(30),
+            sector: String::new(),
+            note: "北交所观察".into(),
+        },
+        "2026-11-30 09:00",
+    )
+    .unwrap();
+    let store: SharedStore = Arc::new(Mutex::new(s));
+
+    let fake = standard_fake();
+    // 现价 15.29 = 跌停线（含边界）；量与 20 日均量持平 → 不出放量
+    *fake.quote.lock().unwrap() = Some(quote_payload(vec![qrow(
+        "bj920953", "920953", "stock", 15.29, 21.84, 1000.0,
+    )]));
+    let core = core_with(store.clone(), fake.clone(), None);
+
+    let rep = core.tick(sh(29, 10, 30)).await;
+    let kinds: Vec<&str> = rep.new_alerts.iter().map(|a| a.alert_type.as_str()).collect();
+    assert_eq!(kinds, vec!["触及跌停"], "北交所按 30% 带判定；notes={:?}", rep.notes);
+    assert_eq!(fake.quote_calls.load(Ordering::SeqCst), 1, "symbol_of 放行 BJ 后自选合并请求生效");
+    let rows = lock(&store).list_alerts(None, 10).unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].code, "920953");
+    assert!(rows[0].text.contains("15.29"), "text 用 2 位小数报价（§1）：{}", rows[0].text);
+}
+
 // ============================================================================
 // 通道推送（T6/ADR-0011）：预警推送与盘后摘要——恰一次/未接线/失败如实
 // ============================================================================

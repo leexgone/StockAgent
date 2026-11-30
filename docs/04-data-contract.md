@@ -263,11 +263,10 @@ Web 通道会话的生产数据边界（IM 通道会话历史归 robit 自持库
 后续 agent 领域工具（P4-T6）全部经它，代码库中不允许出现第二处对 sidecar 的
 HTTP 调用。要点：
 
-- symbol 前缀由持仓/自选的显式 `mkt` 字段拼装（B7：`SH/SZ → sh/sz`，不做号段猜测；
-  `symbol_of` 对 BJ 返回 None——**存储侧路径**拼不出即拒绝，因为 `holdings`/`watchlist`
-  取值域仍是 `SH|SZ`）。北交所标的的**只读**行情与单标的建议不走 `symbol_of`，而是直接
-  接受 `bj920953` 这类显式前缀（`split_prefixed` 三前缀直通，sidecar `normalize_symbol`
-  同宽）；sidecar 已把 bj 并入 stock 日线链（ADR-0026 第一步）。
+- symbol 前缀由持仓/自选的显式 `mkt` 字段拼装（B7：`SH/SZ/BJ → sh/sz/bj`，不做号段猜测；
+  拼不出前缀即拒绝——港股/美股/B 股仍不在范围）。北交所自 ADR-0026（行情与建议）+
+  ADR-0027（入账与预警，schema v6 放宽 `mkt` CHECK 到 `SH|SZ|BJ`）全链打通；sidecar 把
+  `bj` 并入 stock 日线链（`kind_routed` 标注 inferred，baostock 不覆盖自然落东财）。
 - 错误三分类：`Unavailable`（sidecar 进程不可达/超时——**降级信号**）/
   `Upstream`（sidecar 错误契约透传，含状态码与 `code`）/ `Contract`（响应反序列化
   失败——两边版本漂移，按 502 处理）。

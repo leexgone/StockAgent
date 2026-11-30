@@ -65,4 +65,5 @@ B …
 | [0023](./0023-discipline-advisory-in-advice-chain.md) | 仓位纪律在建议生成链降级为纯参考：不拦截不改写 action，目标锚保留，建议内嵌 discipline_refs | 已取代（by 0024） |
 | [0024](./0024-discipline-out-of-agent.md) | 仓位纪律彻底退出智能体：仅 Web 端测算展示，打分链回归纯得分表，模型行为调整走技能 | 接受 |
 | [0025](./0025-agent-watchlist-tools.md) | 自选进出智能体工具面：三件领域工具 + 模型可见面零服务信息 | 接受 |
-| [0026](./0026-bj-market-quotes-and-advice.md) | 北交所进入行情与建议链（第一步）：±30% 入表，入账与预警另案 | 接受 |
+| [0026](./0026-bj-market-quotes-and-advice.md) | 北交所进入行情与建议链（第一步）：±30% 入表，入账与预警另案 | 接受（存储侧边界由 0027 扩展） |
+| [0027](./0027-bj-full-support.md) | 北交所完整支持：表重建迁移放宽 `mkt` 取值域，入账 / 自选 / 预警全打通 | 接受 |

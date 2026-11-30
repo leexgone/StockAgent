@@ -1732,7 +1732,7 @@ async fn add_watchlist_batch_supplements_all_items_with_single_quote_call() {
     assert_eq!(zimu_agent::lock(&store).watchlist().unwrap().len(), 3);
 }
 
-/// 批量不连坐：坏代码/北交所/缺市场各自标错，好条目照写
+/// 批量不连坐：坏代码 / 缺市场 / 非法市场码各自标错，好条目（含北交所）照写
 #[tokio::test]
 async fn add_watchlist_batch_isolates_failures() {
     let store = seeded_store();
@@ -1743,25 +1743,30 @@ async fn add_watchlist_batch_isolates_failures() {
     let out = exec(
         &tool,
         json!({ "items": [
-            { "code": "bj830799", "name": "北交所票", "kind": "stock" },
             { "code": "12345", "name": "五位代码", "kind": "stock" },
             { "code": "600000", "name": "浦发银行", "kind": "stock" },
+            { "code": "000001", "name": "平安银行", "kind": "stock", "mkt": "HK" },
+            { "code": "bj920953", "name": "国子软件", "kind": "stock", "limit_pct": 30 },
             { "code": "sz002415", "name": "海康威视", "kind": "stock", "note": "好条目" }
         ] }),
     )
     .await;
     let results = out["results"].as_array().unwrap();
-    assert!(results[0]["error"].as_str().unwrap().contains("北交所"), "{:?}", results[0]);
-    assert!(results[1]["error"].as_str().unwrap().contains("6 位数字"), "{:?}", results[1]);
-    assert!(results[2]["error"].as_str().unwrap().contains("市场"), "B7 不猜市场：{:?}", results[2]);
-    assert_eq!(results[3]["ok"], true);
-    assert_eq!(out["added"], 1);
+    assert!(results[0]["error"].as_str().unwrap().contains("6 位数字"), "{:?}", results[0]);
+    assert!(results[1]["error"].as_str().unwrap().contains("市场"), "B7 不猜市场：{:?}", results[1]);
+    assert!(results[2]["error"].as_str().unwrap().contains("市场码非法"), "{:?}", results[2]);
+    assert_eq!(results[3]["ok"], true, "北交所自 ADR-0027 起可入自选：{:?}", results[3]);
+    assert_eq!(results[3]["watchlist"]["mkt"], "BJ");
+    assert_eq!(results[3]["watchlist"]["limit_pct"], 30);
+    assert_eq!(results[4]["ok"], true);
+    assert_eq!(out["added"], 2);
     assert_eq!(out["failed"], 3);
     assert!(out["note"].as_str().unwrap().contains("不连坐"), "{:?}", out["note"]);
 
     let rows = zimu_agent::lock(&store).watchlist().unwrap();
-    assert_eq!(rows.len(), 1, "只有好条目落库");
-    assert_eq!(rows[0].code, "002415");
+    assert_eq!(rows.len(), 2, "只有好条目落库");
+    assert!(rows.iter().any(|r| r.code == "920953" && r.mkt == "BJ"));
+    assert!(rows.iter().any(|r| r.code == "002415"));
 }
 
 #[tokio::test]
@@ -1856,19 +1861,21 @@ async fn add_watchlist_bare_code_without_market_is_refused_not_guessed() {
 }
 
 #[tokio::test]
-async fn add_watchlist_rejects_bj_market_and_malformed_shape() {
+async fn add_watchlist_rejects_bad_market_and_code_shape() {
     let fake = FakeApi::arc();
     fake.set_quote(quote_rows(&[("sz002415", "002415", "SZ", "stock", "海康威视")]));
     let tool = AddWatchlistTool { deps: deps_with(seeded_store(), fake) };
 
-    let bj = exec(&tool, json!({ "code": "bj830799", "name": "某北交所票", "kind": "stock" })).await;
-    assert!(bj["results"][0]["error"].as_str().unwrap().contains("北交所"), "{bj}");
+    // 北交所自 ADR-0027 起是合法市场；非法样本改用港股
+    let bj = exec(&tool, json!({ "code": "bj920953", "name": "国子软件", "kind": "stock", "limit_pct": 30 })).await;
+    assert_eq!(bj["results"][0]["ok"], true, "北交所应可入自选：{bj}");
+    assert_eq!(bj["results"][0]["watchlist"]["mkt"], "BJ");
 
     let short = exec(&tool, json!({ "code": "12345", "mkt": "SH", "name": "坏代码", "kind": "stock" })).await;
     assert!(short["results"][0]["error"].as_str().unwrap().contains("6 位数字"), "{short}");
 
-    let bad_mkt = exec(&tool, json!({ "code": "600519", "mkt": "BJ", "name": "坏市场", "kind": "stock" })).await;
-    assert!(bad_mkt["results"][0]["error"].as_str().unwrap().contains("SH / SZ"), "{bad_mkt}");
+    let bad_mkt = exec(&tool, json!({ "code": "600519", "mkt": "HK", "name": "坏市场", "kind": "stock" })).await;
+    assert!(bad_mkt["results"][0]["error"].as_str().unwrap().contains("SH / SZ / BJ"), "{bad_mkt}");
 
     // 类型取值不在词汇表内 → 整批参数拒绝（schema 级，不是逐条）
     let bad_kind = exec_err(&tool, json!({ "code": "600519", "mkt": "SH", "name": "坏类型", "kind": "futures" })).await;
@@ -1943,7 +1950,7 @@ fn watchlist_tools_are_auto_commit_per_adr_0025() {
 }
 
 // ============================================================================
-// 北交所（ADR-0026 第一步）：行情与建议链放开，存储侧仍关（表取值域 SH|SZ）
+// 北交所：ADR-0026 第一步放开行情与建议链，ADR-0027 第二步放开入账（表 CHECK v6）
 // ============================================================================
 
 /// `get_quote` 早已接受 `bj` 前缀直通（B7：显式前缀不算猜）；本例锁的是 §2 新口径
@@ -1992,13 +1999,28 @@ async fn calc_advice_accepts_bj_prefixed_code() {
 }
 
 #[tokio::test]
-async fn add_watchlist_still_refuses_bj_pending_storage_support() {
-    // 第一步的边界要说得出理由：入自选 = 进预警范围，而存储取值域仍是 SH|SZ（完整支持 07 C17）
+async fn add_watchlist_accepts_bj_after_adr_0027() {
+    // 第二步（ADR-0027）：北交所可入自选 → 进预警判定范围；比例按 §2 走 30%
     let store = seeded_store();
     let tool = AddWatchlistTool { deps: deps_with(store.clone(), FakeApi::arc()) };
-    let out = exec(&tool, json!({ "code": "bj920953", "name": "国子软件", "kind": "stock" })).await;
-    assert_eq!(out["results"][0]["ok"], false);
-    assert!(out["results"][0]["error"].as_str().unwrap().contains("北交所"), "{out}");
+    let out = exec(
+        &tool,
+        json!({ "code": "bj920953", "name": "国子软件", "kind": "stock", "limit_pct": 30, "note": "北交所观察" }),
+    )
+    .await;
+    let r = first_result(&out);
+    assert_eq!(r["ok"], true, "{out}");
+    assert_eq!(r["watchlist"]["mkt"], "BJ");
+    assert_eq!(r["watchlist"]["limit_pct"], 30);
+    assert!(out["note"].as_str().unwrap().contains("预警范围"), "{:?}", out["note"]);
+
+    let rows = zimu_agent::lock(&store).watchlist().unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].mkt, "BJ");
+
+    // 移除同样通（批量形态 + bj 前缀）
+    let removed = exec(&RemoveWatchlistTool { deps: deps_with(store.clone(), FakeApi::arc()) }, json!({ "codes": ["bj920953"] })).await;
+    assert_eq!(removed["removed"], 1);
     assert!(zimu_agent::lock(&store).watchlist().unwrap().is_empty());
 }
 

@@ -31,7 +31,7 @@ export interface Candidate {
   code: string;
   name: string;
   kind: Kind;
-  /** 显式市场码 SH/SZ（不按代码首字母猜，B7） */
+  /** 显式市场码 SH/SZ/BJ（不按代码首字母猜，B7） */
   mkt: string;
   sector: string;
   /** 当前持仓数量；0 = 未持有（自选候选，买入即新建持仓） */
@@ -286,9 +286,10 @@ export default function TradeDrawer({
                   <div className="field" style={{ marginBottom: 0 }}>
                     <label htmlFor="m-mkt">市场</label>
                     <select className="select" id="m-mkt" value={manual.mkt} onChange={(e) => setManual((m) => ({ ...m, mkt: e.target.value }))}>
-                      {/* 全系统市场码口径 = SH/SZ（DB CHECK + 后端 meta 校验）；北交所不在当前范围 */}
+                      {/* 全系统市场码口径 = SH/SZ/BJ（DB CHECK + 后端 meta 校验；北交所自 ADR-0027 入账） */}
                       <option value="SH">SH · 沪</option>
                       <option value="SZ">SZ · 深</option>
+                      <option value="BJ">BJ · 北交所</option>
                     </select>
                   </div>
                   <div className="field" style={{ marginBottom: 0, gridColumn: "1 / -1" }}>

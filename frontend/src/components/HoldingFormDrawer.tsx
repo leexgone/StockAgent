@@ -9,7 +9,7 @@ import { usePortfolio } from "../store/portfolio";
  * 持仓直接维护表单（ADR-0009 / 03 §13：快照校正——初始化映射 / 纠错 / 场外变动）。
  * 与 TradeDrawer 是两种心智：那边是**事件流**（试算 ≠ 下单，费用/已实现/现金联动），
  * 这边是**校正**（「看到什么抄什么」整行覆盖——不生成流水、不动现金、无试算预览）。
- * 校验口径 03 §13：6 位代码、SH/SZ、名称非空、shares ≥ 1 整数（**允许奇零股**，
+ * 校验口径 03 §13：6 位代码、SH/SZ/BJ、名称非空、shares ≥ 1 整数（**允许奇零股**，
  * lot 校验只约束委托路径）、cost ≥ 0；price/prev 是行情字段不可编辑（归刷新链）。
  * 后端仍是最终裁判（PUT /api/holdings/{code}，拒绝体 bad_input 就地展示）。
  */
@@ -154,10 +154,11 @@ export default function HoldingFormDrawer({ open, initial, onClose, onSaved }: P
             </div>
             <div className="field" style={{ marginBottom: 0 }}>
               <label htmlFor="hf-mkt">市场</label>
-              {/* 全系统市场码口径 = SH/SZ（DB CHECK + 后端校验）；北交所不在当前范围 */}
+              {/* 全系统市场码口径 = SH/SZ/BJ（DB CHECK + 后端校验；北交所自 ADR-0027 入账） */}
               <select className="select" id="hf-mkt" disabled={isEdit} value={mkt} onChange={(e) => setMkt(e.target.value)}>
                 <option value="SH">SH · 沪</option>
                 <option value="SZ">SZ · 深</option>
+                <option value="BJ">BJ · 北交所</option>
               </select>
             </div>
             <div className="field" style={{ marginBottom: 0, gridColumn: "1 / -1" }}>

@@ -931,7 +931,7 @@ export interface components {
              * @description 缺省 = 新建 NULL、更新保留原值（03 §2 配置语义）
              */
             limit_pct?: number | null;
-            /** @description 'SH' | 'SZ'（显式字段，B7；北交所不在当前范围） */
+            /** @description 'SH' | 'SZ' | 'BJ'（显式字段，B7；北交所自 ADR-0027 起入账） */
             mkt: string;
             name: string;
             /** @description 维护备注（只进 holding_edits 留痕） */
@@ -989,7 +989,7 @@ export interface components {
             kind: components["schemas"]["Kind"];
             /** Format: int64 */
             limit_pct?: number | null;
-            /** @description 'SH' | 'SZ' */
+            /** @description 'SH' | 'SZ' | 'BJ'（北交所自 ADR-0027 起入账） */
             mkt: string;
             name: string;
             sector: string;
@@ -1085,7 +1085,7 @@ export interface components {
             kind: components["schemas"]["Kind"];
             /** Format: int64 */
             limit_pct?: number | null;
-            /** @description 'SH' | 'SZ' */
+            /** @description 'SH' | 'SZ' | 'BJ'（北交所自 ADR-0027 起入账） */
             mkt: string;
             name: string;
             /**
@@ -1101,7 +1101,7 @@ export interface components {
             kind: components["schemas"]["Kind"];
             /** Format: int64 */
             limit_pct?: number | null;
-            /** @description 'SH' | 'SZ' */
+            /** @description 'SH' | 'SZ' | 'BJ'（北交所自 ADR-0027 起入账） */
             mkt: string;
             name: string;
             note?: string;
@@ -1376,7 +1376,7 @@ export interface components {
              * @description §2 比例是标的属性（ETF 无法由代码推断 → 数据层配置；同 holdings.limit_pct 语义）
              */
             limit_pct?: number | null;
-            /** @description 'SH' | 'SZ'（显式字段，不按代码首字母猜——B7） */
+            /** @description 'SH' | 'SZ' | 'BJ'（北交所自 ADR-0027 起入账；显式字段，不按代码首字母猜——B7） */
             mkt: string;
             name: string;
             /** @description 观察备注（纯展示，不参与任何计算） */

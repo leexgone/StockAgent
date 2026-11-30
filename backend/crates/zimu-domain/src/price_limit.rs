@@ -19,15 +19,16 @@ pub struct LimitPctOutput {
     pub pct: Option<i64>,
 }
 
-/// 涨跌幅比例（03 §2 表）：股票按代码前缀（沪深主板 10 / ST 5、创业板与科创板 20，
-/// 二者无 ST 制度，`st` 被忽略），转债（11/12 开头）一律 20；ETF 无法由代码推断
+/// 涨跌幅比例（03 §2 表）：股票按代码前缀（沪深主板 ±10、创业板与科创板 ±20），
+/// 转债（11/12 开头）一律 ±20；ETF 无法由代码推断
 /// （159915 创业板 ETF ±20% 与 159919 沪深300ETF ±10% 同前缀）→ None，由行情源/
-/// 数据层显式配置。北交所（`8`/`4`/`920` 号段）±30%，风险警示亦 30%（`st` 被忽略，
-/// 2026-08-31《北交所交易规则》风险警示专章）——ADR-0026 第一步只放开行情与建议链，
-/// 标的入账（持仓/自选/预警）仍限 SH|SZ。注意这与 B7 不冲突：号段在这里回答的是
-/// 「已知北交所标的的涨跌幅」，市场归属仍只来自显式 `mkt` 或 `sh/sz/bj` 前缀。
-/// 900 系是沪市 B 股，不在 BJ 号段内。ST 识别依赖行情字段（P4 填充），不做名称字符串猜测。
-pub fn limit_pct(kind: Kind, code: &str, st: bool) -> Option<i64> {
+/// 数据层显式配置。北交所（`8`/`4`/`920` 号段）±30%。
+/// **`st` 当前恒不改变比例**（B20，2026-11-30）：2026-07-06 沪深北交易新规把主板
+/// 风险警示股与其他主板股拉齐至 ±10%，创业板/科创板本就无 ST 制度，北交所风险警示
+/// 同为 ±30%——四档全不需要区分。参数保留为口径可追溯（将来若恢复差异化只改此处）。
+/// 号段只回答「已知某市场标的的涨跌幅」，市场归属仍只来自显式 `mkt` 或 `sh/sz/bj`
+/// 前缀（B7 不猜）；900 系是沪市 B 股，不在北交所号段内。
+pub fn limit_pct(kind: Kind, code: &str, _st: bool) -> Option<i64> {
     match kind {
         Kind::Stock => {
             if code.starts_with("68") {
@@ -35,14 +36,10 @@ pub fn limit_pct(kind: Kind, code: &str, st: bool) -> Option<i64> {
             } else if code.starts_with("30") {
                 Some(20) // 创业板（300/301/302）
             } else if code.starts_with("60") || code.starts_with("00") {
-                // 沪深主板（002/003 已并入深主板）
-                if st {
-                    Some(5)
-                } else {
-                    Some(10)
-                }
+                // 沪深主板（002/003 已并入深主板）：ST 与非 ST 同 ±10%（2026-07-06 起）
+                Some(10)
             } else if code.starts_with("8") || code.starts_with("4") || code.starts_with("920") {
-                Some(30) // 北交所（43/83/87/920 号段）；风险警示同 30%，忽略 st
+                Some(30) // 北交所（43/83/87/920 号段）；风险警示同 30%
             } else {
                 None // 未覆盖号段（含沪市 B 股 900 系）
             }
@@ -153,7 +150,7 @@ mod tests {
     #[test]
     fn pct_by_board() {
         assert_eq!(limit_pct(Kind::Stock, "600519", false), Some(10));
-        assert_eq!(limit_pct(Kind::Stock, "600519", true), Some(5));
+        assert_eq!(limit_pct(Kind::Stock, "600519", true), Some(10)); // 主板 ST 与非 ST 同 ±10%（B20）
         assert_eq!(limit_pct(Kind::Stock, "300750", true), Some(20)); // 创业板无 ST 制度
         assert_eq!(limit_pct(Kind::Cb, "113650", false), Some(20));
         assert_eq!(limit_pct(Kind::Etf, "510300", false), None); // 无法由代码推断

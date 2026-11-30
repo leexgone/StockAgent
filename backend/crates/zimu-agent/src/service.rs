@@ -93,7 +93,7 @@ pub async fn refresh_portfolio_detailed(
             }
             None => skipped.push(SkippedRow {
                 code: h.code.clone(),
-                reason: format!("mkt={} 拼不出市场前缀（B7：仅 SH/SZ）", h.mkt),
+                reason: format!("mkt={} 拼不出市场前缀（B7：仅 SH/SZ/BJ）", h.mkt),
             }),
         }
     }
