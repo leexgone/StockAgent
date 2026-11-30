@@ -7,6 +7,29 @@ version = "0.1.12"
 edition = "2021"
 
 # 共同演进（P2-T5 回路，见 docs/06-roadmap.md）：robit 全家消费 crates.io 正式版。
+# 0.9.0（2026-11-30）= 子木 R18 落地（第八轮回路，事故驱动：NAS 微信端实吃
+# 「❌ Error: Agent internal error: Max iterations reached (20)」而 `[app] max_steps`
+# 毫无效果）：`Agent::with_max_steps(Option<usize>)` 接线（builder 范式同
+# with_retry_settings）+ `max_loop_iterations()` getter + 公开
+# `DEFAULT_MAX_LOOP_ITERATIONS = 20`——主循环、run_skill_turn 的第二份裸字面量、
+# `/context` 报告分母三处同读一个字段；`None`/`Some(0)` 回落 20 并 warn（0 步等于
+# 不许调用 LLM，按笔误处理，刻意不解释成「无限」）。**两处行为变更**：① `[app]`
+# max_steps 自此真正生效（写了就改回合长度，NAS 卷上是 20 = 与旧硬编码同值故无感）；
+# ② 触顶不再发 AgentEvent::Error，改为与 max_tool_calls_per_turn 分支同构的正常收尾
+# （中文提示：已消耗步数/调用数 + 「回复『继续』」指引 + TurnComplete），并补 warn
+# （步数/调用数/session/上限来源）+「Agent started」info 带当时生效上限——此前该分支
+# 一行日志不打，远端部署事后无从查起（docs/07 R18 登记时的排查困境由此收口）。
+# 同批其余（公开 API 纯新增、无签名变更故走 minor）：`/context` 上下文自省
+# （ContextReport 全族 + ContextWatcher 本地读快照 + AgentEvent/WebEvent 新帧）+
+# 回合取消 TurnCancel（TUI Ctrl+D / GUI 停止按钮 / Bot /stop 自此真生效）+
+# robit-chatbot::shutdown 三来源终止（console event / stdin 0x03·0x1c / SIGTERM）+
+# 出站媒体下载超时 + legacy_truncate 轮次口径修复。子木适配面 = 两处穷举 match 补臂
+# （zimu-agent-cli AgentEvent::ContextInfo / zimu-server chat_record
+# WebEvent::ContextInfo，0.1.28 先例）+ 自有 Agent 构造接 with_max_steps
+# （AgentCore::max_steps() 单源，Web 桥两处 + CLI 一处；IM 侧 ChatbotManager
+# spawn_session_agent 内部已接线零改动）。rusqlite 维持 0.43 无连带。
+# `/context` 功能面与回合取消属新能力，本批**只补编译臂不接功能**，拍板另案
+# （docs/07 C18/C19）。
 # 0.8.0（2026-11-25）= 计划任务 M2/M3（GUI/Web 接线 + GUI 管理面板，RFC §11 TUI
 # 取消）+ LLM 请求挂起修复（当日 robit-qq 线上事故驱动：传输层 reqwest 超时四件套
 # /调用层首包 60s+chunk 90s 空闲守卫转 LlmError::Timeout/`[app.retry]` 自此真正生效
@@ -109,17 +132,17 @@ edition = "2021"
 # 升级版本前先想 robit 那边的节奏，约定见 CLAUDE.md；开发期可临时改回
 # git = "https://github.com/leexgone/robit", tag/rev = … 消费未发布改动。
 [workspace.dependencies]
-robit-ai = "0.8.0"
-robit-agent = "0.8.0"
-robit-web = "0.8.0"
+robit-ai = "0.9.0"
+robit-agent = "0.9.0"
+robit-web = "0.9.0"
 # PR3/T5 QQ 通道（ADR-0011）：robit-chatbot 平台无关基座（ChatbotManager/PlatformAdapter）
 # + robit-qq 平台 adapter（lib 面消费，二进制不复用）。
 # rusqlite 0.43 对齐由 robit-agent 传递依赖保证（libsqlite3-sys links 单例）。
-robit-chatbot = "0.8.0"
-robit-qq = "0.8.0"
+robit-chatbot = "0.9.0"
+robit-qq = "0.9.0"
 # P6-T2 微信通道（ADR-0017）：robit-wechat iLink Bot adapter（lib 面消费，
 # 登录走部署侧 CLI `robit-wechat login`，bin 不复用）。
-robit-wechat = "0.8.0"
+robit-wechat = "0.9.0"
 # [zimu.channels] 通道开关解析（拍板⑥）：robit 类型化 Config 不认识子木自有节、
 # 会静默忽略——子木侧对同一份 config.toml 做 raw 解析，两处读同一文件互不冲突。
 toml = "1.2"

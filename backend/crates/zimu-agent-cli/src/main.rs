@@ -127,6 +127,7 @@ fn main() -> anyhow::Result<()> {
     let context_config = core.context_config();
     let context_window = core.context_window();
     let retry = core.retry_settings(); // 0.8.0：[app.retry] LLM 超时/重试策略
+    let max_steps = core.max_steps(); // 0.9.0：[app.max_steps] 单回合步数上限（R18）
     let agent = Agent::new(
         core.client,
         core.tools,
@@ -140,7 +141,8 @@ fn main() -> anyhow::Result<()> {
         memory,
         None, // custom_prompt（0.2.0/H6）：调试 REPL 维持 agent.md 查找路径
     )
-    .with_retry_settings(retry);
+    .with_retry_settings(retry)
+    .with_max_steps(max_steps);
 
     let rt = tokio::runtime::Runtime::new()?;
     rt.block_on(async {
@@ -304,6 +306,12 @@ fn render_event(event: &AgentEvent, in_thinking: &mut bool) {
         // 正常不会出现；如实打印触发提示（robit example 同款）。
         AgentEvent::ScheduledTaskFired { task_id, title } => {
             println!("\n[计划任务触发] {title} (id={task_id})");
+        }
+        // 0.9.0 新变体（同批补臂先例）：`/context` 只读自省报告。调试 REPL 的用途
+        // 之一就是看内部事实，故直接原样打印 robit 侧渲染结果（子木不重排版面、
+        // 不自己解析 ContextReport——口径单源在框架）。
+        AgentEvent::ContextInfo { report, mode } => {
+            println!("\n{}", report.render(*mode));
         }
     }
 }

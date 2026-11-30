@@ -83,11 +83,14 @@ impl RecorderCore {
             }
             // 通知/确认/异常帧不进档案（error 不清缓冲：半截正文留给后续定稿）；
             // ScheduledTaskFired 为 0.8.0 新通知帧——Web 侧无计划任务接线（ADR-0022
-            // 补记），正常不会出现，穷举 match 补臂归不入库组
+            // 补记），正常不会出现，穷举 match 补臂归不入库组；ContextInfo 为 0.9.0
+            // 新帧（`/context` 只读自省报告）——不是模型输出、不写回 history
+            // （robit 契约），档案里也就没有它的位置，同样归不入库组
             WebEvent::SkillTriggered { .. }
             | WebEvent::ConfirmRequest { .. }
             | WebEvent::AsyncToolCompleted { .. }
             | WebEvent::ScheduledTaskFired { .. }
+            | WebEvent::ContextInfo { .. }
             | WebEvent::Error { .. } => {}
             WebEvent::TurnComplete => {
                 // 兜底：本轮结束仍无结果的调用（异常轮/被取消轮）按展示行落档，

@@ -2446,9 +2446,9 @@ dependencies = [
 
 [[package]]
 name = "robit-agent"
-version = "0.8.0"
+version = "0.9.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "52d589b0f6dde9cccad1fa7dbf7c2ca1c17a4e559a40407752b3433cb02658aa"
+checksum = "1f13b5a500b650c8ea3223232336769af58973afdcaf6fb4bcb77d8192061349"
 dependencies = [
  "anyhow",
  "async-openai",
@@ -2480,9 +2480,9 @@ dependencies = [
 
 [[package]]
 name = "robit-ai"
-version = "0.8.0"
+version = "0.9.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "afbfb6bb487a8c52d687cf3fa07efae59a7ebfe28c069843db0cf9fd6546c3c0"
+checksum = "1f9fa5f6e224f02ea74442d67a6cddf9dbf831583c2e355bb440607c4dbe2740"
 dependencies = [
  "async-openai",
  "bytes",
@@ -2502,9 +2502,9 @@ dependencies = [
 
 [[package]]
 name = "robit-chatbot"
-version = "0.8.0"
+version = "0.9.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "f92670b34d580b69b537004f7603eb994f56d4aa41417fd1ccc3c2a756ae0a0d"
+checksum = "f3f8423b3adc440bf1098e13e6068c2885f7820e63f3453f8bf27861d35868f5"
 dependencies = [
  "async-trait",
  "chrono",
@@ -2523,9 +2523,9 @@ dependencies = [
 
 [[package]]
 name = "robit-qq"
-version = "0.8.0"
+version = "0.9.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "1236a5abe40bd23f229906f15bc099297478ab3fa7d8db6fb003e9df8cfa98e4"
+checksum = "de0beaa0adc236ceb7c7f9945c6d268cd98a239ec7df73221b02c439d2ee4443"
 dependencies = [
  "async-trait",
  "base64 0.23.1",
@@ -2547,9 +2547,9 @@ dependencies = [
 
 [[package]]
 name = "robit-web"
-version = "0.8.0"
+version = "0.9.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "516e2d9c790bc78f03f124bf242a6db65d5e0b5c5f54165dbabd2b33557f91a5"
+checksum = "7b014fc7ce66b533b8900dee385b43f0380fe4d9694fe8d36a20358a3a4fee44"
 dependencies = [
  "async-trait",
  "robit-agent",
@@ -2561,9 +2561,9 @@ dependencies = [
 
 [[package]]
 name = "robit-wechat"
-version = "0.8.0"
+version = "0.9.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d9601f3e36a14fd9c849c6a9b7b6da1a595ed54662ae58d7cb929d2b66f10ec2"
+checksum = "da6e213aaae8887db5f02387d304efc6036380aeda52aacfcb78aafd0bdfd5e9"
 dependencies = [
  "async-trait",
  "clap",

@@ -206,6 +206,15 @@ impl AgentCore {
         RetrySettings::from_config(self.config.app.as_ref().and_then(|a| a.retry.as_ref()))
     }
 
+    /// `[app.max_steps]` 原值（robit 0.9.0 起真生效；缺节/缺键 = `None`）。
+    /// 宿主在自有 Agent 构造上链 `.with_max_steps(core.max_steps())`——
+    /// IM 通道由 ChatbotManager `spawn_session_agent` 内部同款接线（manager.rs），
+    /// 此处覆盖 Web 桥与 CLI，三处读同一节。回落规则归 robit：`None` 与 `Some(0)`
+    /// 都落 `DEFAULT_MAX_LOOP_ITERATIONS`（20）并对 `0` 留 warn，子木不再兜底。
+    pub fn max_steps(&self) -> Option<usize> {
+        self.config.app.as_ref().and_then(|a| a.max_steps)
+    }
+
     pub fn context_window(&self) -> Option<u64> {
         self.client.resolved().context_window
     }
