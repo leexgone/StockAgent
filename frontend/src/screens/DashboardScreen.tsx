@@ -22,7 +22,12 @@ import { useUi } from "../store/ui";
 import { useWatchlist, type NewWatchlist } from "../store/watchlist";
 
 /**
- * 总览仪表盘（dashboard 屏，P5-T2 真实数据移植）—— 对照基准 design/dashboard.html。
+ * 总览仪表盘（dashboard 屏，P5-T2 真实数据移植）—— 区块内容对照 design/dashboard.html，
+ * **布局带分组是本屏改版（P7-T19 / ADR-0028），与已冻结原型有意不同**：三段等高带
+ * ①净值带（折线卡 + 右列「钱在哪里 / 当日归因」）②助理带（待处理预警 + 收盘摘要）
+ * ③持仓带（持仓表 + 自选观察），全部 1.7fr / 1fr 同比例，竖向沟槽贯通。
+ * 卡高与数据量解耦：条数不定的四个区走行预算封顶 + 有界滚动 + 卡脚计数，自选添加表单
+ * 改卡内覆盖面板（展开不动卡高）——度量令牌与规则都在 styles/dashboard.css。
  * 数字纪律（ADR-0008）：总资产/当日盈亏/归因/仓位全部是后端 recalc 原值；
  * 净值与收盘摘要读 equity_snapshots（15:05 归档原值）；区间收益/回撤/跑赢跑输走
  * src/domain 的 perf 纯函数（03 §7，黄金向量同款）；沪深 300 基准 = 指数日线点位
@@ -307,8 +312,9 @@ export default function DashboardScreen({ now }: { now: Date }) {
       ]
     : [];
 
-  const field = (label: string, node: React.ReactNode) => (
-    <div className="field">
+  /** 表单字段；wide = 跨两列（备注） */
+  const field = (label: string, node: React.ReactNode, wide = false) => (
+    <div className={wide ? "field field-wide" : "field"}>
       <label>{label}</label>
       {node}
     </div>
@@ -353,8 +359,8 @@ export default function DashboardScreen({ now }: { now: Date }) {
         </section>
       )}
 
-      {/* 净值 + 今日概览 */}
-      <div className="grid g-main">
+      {/* ① 净值带：折线卡（1.7fr）+ 右列叠卡（钱在哪里 / 当日归因），行内等高 */}
+      <div className="dband" data-od-id="dash-band-equity">
         <section className="card" data-od-id="equity-card">
           <div className="card-head">
             <div>
@@ -365,42 +371,42 @@ export default function DashboardScreen({ now }: { now: Date }) {
               <span className={badge.cls} id="equity-badge">{badge.text}</span>
             </div>
           </div>
-          <div className="card-body">
-            <div style={{ display: "flex", alignItems: "flex-end", gap: 26, flexWrap: "wrap", marginBottom: 14 }}>
+          <div className="card-body dequity-body">
+            <div className="dkpis">
               <div>
                 <div className="metric-label">总资产</div>
                 <div className="metric-value lg num" id="d-assets">{agg ? money(agg.total_assets) : "—"}</div>
               </div>
               <div>
                 <div className="metric-label">当日盈亏</div>
-                <div className={`metric-value num ${agg ? dirClass(agg.day_pnl) : ""}`} id="d-day" style={{ marginTop: 6 }}>
+                <div className={`metric-value num ${agg ? dirClass(agg.day_pnl) : ""}`} id="d-day">
                   {agg ? (agg.day_pnl > 0 ? "+" : "") + fmt(agg.day_pnl, 0) : "—"}
                 </div>
               </div>
               <div>
                 <div className="metric-label">区间收益</div>
-                <div className={`metric-value num ${perfM ? dirClass(perfM.cum) : ""}`} id="d-range" style={{ marginTop: 6 }}>
+                <div className={`metric-value num ${perfM ? dirClass(perfM.cum) : ""}`} id="d-range">
                   {perfM ? pct(perfM.cum) : "—"}
                 </div>
               </div>
             </div>
-            {isEmpty ? (
-              <EmptyHero
-                Icon={IconSpark}
-                od="dash-equity-empty"
-                title="录入第一笔后，这里开始画组合净值 vs 沪深 300"
-                desc="曲线按真实交易日推进；归因、预警与收盘摘要读的是同一份快照。"
-              />
-            ) : navRows.length === 0 ? (
-              <EmptyHero
-                Icon={IconSpark}
-                od="dash-equity-empty"
-                title="净值快照待归档"
-                desc="录入持仓后的首个交易日 15:05 自动归档第一份快照（recalc 原值，date 主键幂等），曲线从那里开始推进。"
-                actions={null}
-              />
-            ) : (
-              <>
+            <div className="dchart">
+              {isEmpty ? (
+                <EmptyHero
+                  Icon={IconSpark}
+                  od="dash-equity-empty"
+                  title="录入第一笔后，这里开始画组合净值 vs 沪深 300"
+                  desc="曲线按真实交易日推进；归因、预警与收盘摘要读的是同一份快照。"
+                />
+              ) : navRows.length === 0 ? (
+                <EmptyHero
+                  Icon={IconSpark}
+                  od="dash-equity-empty"
+                  title="净值快照待归档"
+                  desc="录入持仓后的首个交易日 15:05 自动归档第一份快照（recalc 原值，date 主键幂等），曲线从那里开始推进。"
+                  actions={null}
+                />
+              ) : (
                 <LineChart
                   height={250}
                   series={
@@ -429,22 +435,21 @@ export default function DashboardScreen({ now }: { now: Date }) {
                     </>
                   )}
                 />
-                <div style={{ height: 12 }} />
-              </>
-            )}
-            <div className="legend" style={{ marginTop: 10 }}>
-              <span><i style={{ background: "var(--accent)" }}></i>我的组合</span>
-              {benchSeries ? (
-                <span><i style={{ background: "var(--muted)", opacity: 0.7 }}></i>沪深 300（点位归一到区间起点）</span>
-              ) : (
-                <span>沪深 300 基准{isEmpty || navRows.length === 0 ? "待净值积累" : "暂不可用（未画假线）"}</span>
               )}
-              <span style={{ marginLeft: "auto" }} id="d-hover">把指针放到图上查看某一天的净值</span>
             </div>
+          </div>
+          <div className="card-foot legend">
+            <span><i style={{ background: "var(--accent)" }}></i>我的组合</span>
+            {benchSeries ? (
+              <span><i style={{ background: "var(--muted)", opacity: 0.7 }}></i>沪深 300（点位归一到区间起点）</span>
+            ) : (
+              <span>沪深 300 基准{isEmpty || navRows.length === 0 ? "待净值积累" : "暂不可用（未画假线）"}</span>
+            )}
+            <span className="dhint" id="d-hover">把指针放到图上查看某一天的净值</span>
           </div>
         </section>
 
-        <div className="grid" style={{ gap: 16 }}>
+        <div className="dstk">
           {/* 钱在哪里（recalc agg 原值拆分） */}
           <section className="card" data-od-id="allocation-card">
             <div className="card-head">
@@ -515,16 +520,16 @@ export default function DashboardScreen({ now }: { now: Date }) {
                 <div className="card-sub">谁在拖、谁在拉</div>
               </div>
             </div>
-            <div className="card-body">
-              <div className="bar-row" id="attribution">
-                {attr.length === 0 ? (
-                  <div className="empty" style={{ padding: "26px 12px" }}>
-                    {view ? "还没有持仓可归因 · 录入第一笔后自动统计" : "待加载组合快照…"}
-                  </div>
-                ) : (
-                  attr.map((a) => (
+            <div className="card-body dslot">
+              {attr.length === 0 ? (
+                <div className="empty">
+                  {view ? "还没有持仓可归因 · 录入第一笔后自动统计" : "待加载组合快照…"}
+                </div>
+              ) : (
+                <div className="bar-row dcap dcap-bar" id="attribution">
+                  {attr.map((a) => (
                     <div className="bar-line" data-od-id={`attr-${a.k}`} key={a.k}>
-                      <span className="lb">{a.k}</span>
+                      <span className="lb" title={a.k}>{a.k}</span>
                       <span className="tr" style={{ display: "flex", alignItems: "center", gap: 0 }}>
                         <i
                           style={{
@@ -536,76 +541,122 @@ export default function DashboardScreen({ now }: { now: Date }) {
                       </span>
                       <span className={`vl ${dirClass(a.v)}`}>{(a.v > 0 ? "+" : "") + fmt(a.v, 0)}</span>
                     </div>
-                  ))
-                )}
-              </div>
-              <p className="hint" id="attr-note" style={{ marginTop: 12 }}>{view ? attrNote : ""}</p>
+                  ))}
+                </div>
+              )}
+            </div>
+            <div className="card-foot">
+              <span className="hint" id="attr-note">{view ? attrNote : ""}</span>
+              <span className="dcount">共 {attr.length} 只</span>
             </div>
           </section>
         </div>
       </div>
 
-      {/* 预警（判定全在后端调度器；前端只读取与归档） */}
-      <section className="card" id="alerts" data-od-id="alerts-card" style={{ marginTop: 16 }}>
-        <div className="card-head">
-          <div>
-            <div className="card-title">待处理预警</div>
-            <div className="card-sub">价格条件、公告与止盈止损（持仓 + 自选，03 §12），处理后不再出现在首屏</div>
+      {/* ② 助理带：待处理预警（1.7fr）+ 收盘摘要（1fr）——待办紧跟净值，摘要不再独占满宽 */}
+      <div className="dband" data-od-id="dash-band-assistant">
+        {/* 预警（判定全在后端调度器；前端只读取与归档） */}
+        <section className="card" id="alerts" data-od-id="alerts-card">
+          <div className="card-head">
+            <div>
+              <div className="card-title">待处理预警</div>
+              <div className="card-sub">价格条件、公告与止盈止损（持仓 + 自选，03 §12），处理后不再出现在首屏</div>
+            </div>
+            <div className="head-actions">
+              <span className={`pill ${pendCount ? "warn" : ""}`} id="alert-count">
+                {pendCount ? `${pendCount} 条待处理` : isEmpty && alertRows.length === 0 ? "未启动" : "已全部处理"}
+              </span>
+              <button className="btn btn-sm" id="alert-all" disabled={alertBusy} onClick={() => void markAll()}>
+                全部标记已处理
+              </button>
+            </div>
           </div>
-          <div className="head-actions">
-            <span className={`pill ${pendCount ? "warn" : ""}`} id="alert-count">
-              {pendCount ? `${pendCount} 条待处理` : isEmpty && alertRows.length === 0 ? "未启动" : "已全部处理"}
-            </span>
-            <button className="btn btn-sm" id="alert-all" disabled={alertBusy} onClick={() => void markAll()}>
-              全部标记已处理
-            </button>
-          </div>
-        </div>
-        {!alertsLoaded && alertsError ? (
-          <div className="empty">预警读取失败：{alertsError}</div>
-        ) : alertRows.length === 0 ? (
-          <EmptyHero
-            Icon={IconBell}
-            od="dash-alerts-empty"
-            title="监控还没有启动"
-            desc="录入第一笔持仓（或添加自选）后，助理按 03 §12 判定序盯涨跌停、放量、强赎与止盈止损，触发即出现在这里，并推送绑定的微信/QQ 会话。"
-          />
-        ) : (
-          <div className="list" id="alert-list">
-            {alertRows.map((a, i) => (
-              <div className="list-item" data-od-id={`alert-item-${i}`} key={a.id} style={a.done ? { opacity: 0.55 } : undefined}>
-                <span
-                  className={`dot${a.level === "up" ? " live" : ""}`}
-                  style={{ background: ALERT_DOT[a.level] ?? "var(--muted)", width: 8, height: 8, borderRadius: "50%", flex: "none" }}
-                />
-                <span className="li-main">
-                  <span className="li-title">
-                    {a.name} <span className="code num">{a.code}</span>
-                    <span className={`pill ${ALERT_PILL[a.level] ?? ""}`}>{a.type}</span>
-                  </span>
-                  <span className="li-desc">{a.text}</span>
-                </span>
-                <span className="li-right" style={{ display: "flex", flexDirection: "column", alignItems: "flex-end", gap: 7 }}>
-                  <span className="num" style={{ fontSize: 11, color: "var(--muted)" }}>{a.ts}</span>
-                  <span style={{ display: "flex", gap: 6 }}>
-                    <Link className="btn btn-sm" to={`/analysis?code=${a.code}`}>看建议</Link>
-                    <button className="btn btn-sm" disabled={a.done || alertBusy} onClick={() => void markOne(a.id)}>
-                      {a.done ? "已处理" : "处理"}
-                    </button>
-                  </span>
-                </span>
+          <div className="card-body tight dslot">
+            {!alertsLoaded && alertsError ? (
+              <div className="empty">预警读取失败：{alertsError}</div>
+            ) : alertRows.length === 0 ? (
+              <EmptyHero
+                Icon={IconBell}
+                od="dash-alerts-empty"
+                title="监控还没有启动"
+                desc="录入第一笔持仓（或添加自选）后，助理按 03 §12 判定序盯涨跌停、放量、强赎与止盈止损，触发即出现在这里，并推送绑定的微信/QQ 会话。"
+              />
+            ) : (
+              <div className="list dcap dcap-alert" id="alert-list">
+                {alertRows.map((a, i) => (
+                  <div className="list-item" data-od-id={`alert-item-${i}`} key={a.id} style={a.done ? { opacity: 0.55 } : undefined}>
+                    <span
+                      className={`dot${a.level === "up" ? " live" : ""}`}
+                      style={{ background: ALERT_DOT[a.level] ?? "var(--muted)", width: 8, height: 8, borderRadius: "50%", flex: "none" }}
+                    />
+                    <span className="li-main">
+                      <span className="li-title">
+                        {a.name} <span className="code num">{a.code}</span>
+                        <span className={`pill ${ALERT_PILL[a.level] ?? ""}`}>{a.type}</span>
+                      </span>
+                      <span className="li-desc" title={a.text}>{a.text}</span>
+                    </span>
+                    <span className="li-right" style={{ display: "flex", flexDirection: "column", alignItems: "flex-end", gap: 7 }}>
+                      <span className="num" style={{ fontSize: 11, color: "var(--muted)" }}>{a.ts}</span>
+                      <span style={{ display: "flex", gap: 6 }}>
+                        <Link className="btn btn-sm" to={`/analysis?code=${a.code}`}>看建议</Link>
+                        <button className="btn btn-sm" disabled={a.done || alertBusy} onClick={() => void markOne(a.id)}>
+                          {a.done ? "已处理" : "处理"}
+                        </button>
+                      </span>
+                    </span>
+                  </div>
+                ))}
               </div>
-            ))}
+            )}
           </div>
-        )}
-        <div className="card-foot" style={{ justifyContent: "space-between" }}>
-          <span className="hint" style={{ margin: 0 }}>预警触发即推送绑定会话；推送面固定三条、无订阅开关（时段/静音不做，见「助理接入」）。</span>
-          <Link className="btn btn-sm" to="/wechat">通道接入</Link>
-        </div>
-      </section>
+          <div className="card-foot" style={{ justifyContent: "space-between" }}>
+            <span className="hint">预警触发即推送绑定会话；推送面固定三条、无订阅开关（时段/静音不做，见「助理接入」）。</span>
+            <Link className="btn btn-sm" to="/wechat">通道接入</Link>
+          </div>
+        </section>
 
-      {/* 持仓 + 自选 */}
-      <div className="grid g-main" style={{ marginTop: 16 }}>
+        {/* 收盘摘要（15:05 归档快照原值 + push_log 留痕，不现编文案；窄列竖排三段代替满宽三列） */}
+        <section className="card" data-od-id="daily-brief">
+          <div className="card-head">
+            <div>
+              <div className="card-title">助理收盘摘要</div>
+              <div className="card-sub">15:05 自动生成，推送绑定会话</div>
+            </div>
+            <div className="head-actions">
+              <span className="pill">{lastSnap ? `${lastSnap.ts} 归档` : "待首个快照"}</span>
+            </div>
+          </div>
+          <div className="card-body dslot">
+            {isEmpty ? (
+              <div className="dbrief" id="brief">
+                {EMPTY_STEPS.map(([t, b], i) => (
+                  <div data-od-id={`brief-empty-${i}`} key={t}>
+                    <div className="eyebrow">{String(i + 1).padStart(2, "0")} · {t}</div>
+                    <p>{b}</p>
+                  </div>
+                ))}
+              </div>
+            ) : brief.length > 0 ? (
+              <div className="dbrief" id="brief">
+                {brief.map(([t, b], i) => (
+                  <div data-od-id={`brief-item-${i}`} key={t}>
+                    <div className="eyebrow">{String(i + 1).padStart(2, "0")} · {t}</div>
+                    <p>{b}</p>
+                  </div>
+                ))}
+              </div>
+            ) : (
+              <p className="hint">
+                收盘摘要读的是 15:05 归档的净值快照（recalc 原值）——录入持仓后的首个交易日收盘起，这里开始出现当日归档数字与复盘留痕。
+              </p>
+            )}
+          </div>
+        </section>
+      </div>
+
+      {/* ③ 持仓带：持仓表（1.7fr）+ 自选观察（1fr）；两表都是行预算封顶 + 有界滚动 */}
+      <div className="dband" data-od-id="dash-band-holdings">
         <section className="card" data-od-id="dash-holdings-card">
           <div className="card-head">
             <div>
@@ -616,8 +667,8 @@ export default function DashboardScreen({ now }: { now: Date }) {
               <Link className="btn btn-sm" to="/holdings">全部明细</Link>
             </div>
           </div>
-          <div className="card-body tight">
-            <div className="tbl-wrap">
+          <div className="card-body tight dslot">
+            <div className="tbl-wrap dcap dcap-hold">
               <table className="tbl" id="dash-holdings">
                 <thead>
                   <tr>
@@ -677,6 +728,10 @@ export default function DashboardScreen({ now }: { now: Date }) {
               </table>
             </div>
           </div>
+          <div className="card-foot">
+            <span className="hint">按市值降序 · 点行进入该标的的分析页</span>
+            <span className="dcount">共 {holdRows.length} 笔</span>
+          </div>
         </section>
 
         {/* 自选观察（B13：watchlist 表 + CRUD API 的前端消费入口） */}
@@ -695,155 +750,120 @@ export default function DashboardScreen({ now }: { now: Date }) {
               </button>
             </div>
           </div>
-          {adding && (
-            <form className="card-body" onSubmit={(e) => void submitAdd(e)} style={{ borderBottom: "1px solid var(--border)" }}>
-              <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit,minmax(110px,1fr))", gap: "0 12px" }}>
-                {field("代码 *（6 位）", (
-                  <input
-                    className="input num" inputMode="numeric" maxLength={6} placeholder="002415" autoComplete="off"
-                    value={form.code} onChange={(e) => setForm((f) => ({ ...f, code: e.target.value }))}
-                  />
-                ))}
-                {field("名称 *", (
-                  <input
-                    className="input" placeholder="海康威视" autoComplete="off"
-                    value={form.name} onChange={(e) => setForm((f) => ({ ...f, name: e.target.value }))}
-                  />
-                ))}
-                {field("市场", (
-                  <select className="select" value={form.mkt} onChange={(e) => setForm((f) => ({ ...f, mkt: e.target.value }))}>
-                    <option value="SH">SH · 沪</option>
-                    <option value="SZ">SZ · 深</option>
-                    <option value="BJ">BJ · 北交所</option>
-                  </select>
-                ))}
-                {field("类型", (
-                  <select className="select" value={form.kind} onChange={(e) => setForm((f) => ({ ...f, kind: e.target.value }))}>
-                    <option value="stock">股票</option>
-                    <option value="etf">ETF / 基金</option>
-                    <option value="cb">可转债</option>
-                  </select>
-                ))}
-                {field("涨跌停 %（可空）", (
-                  <input
-                    className="input num" inputMode="numeric" placeholder="按板块推断"
-                    title="ETF 无法由代码推断（03 §2），建议显式填写；留空 = 后端按板块推断"
-                    value={form.limitPct} onChange={(e) => setForm((f) => ({ ...f, limitPct: e.target.value }))}
-                  />
-                ))}
-                {field("行业（可空）", (
-                  <input
-                    className="input" placeholder="电子" autoComplete="off"
-                    value={form.sector} onChange={(e) => setForm((f) => ({ ...f, sector: e.target.value }))}
-                  />
-                ))}
-              </div>
-              {field("备注（可空）", (
-                <input
-                  className="input" placeholder="观察：AI 视觉商业化" autoComplete="off"
-                  value={form.note} onChange={(e) => setForm((f) => ({ ...f, note: e.target.value }))}
-                />
-              ))}
-              <div style={{ display: "flex", gap: 8, alignItems: "center" }}>
-                <button className="btn btn-primary btn-sm" type="submit">保存自选</button>
-                <span className="hint" style={{ margin: 0 }}>重复添加同一代码 = 更新名称与备注（后端 upsert 幂等）</span>
-              </div>
-            </form>
-          )}
-          <div className="list" id="watch-list">
+          <div className="card-body tight dslot">
             {watchRows.length === 0 ? (
               <div className="empty">
                 自选还是空的 —— 添加标的后，助理在持仓之外同步盯它的涨跌停 / 放量 / 强赎 / 临近到期（03 §12 自选按无持仓形态判定）。
               </div>
             ) : (
-              watchRows.map((w, i) => {
-                const sym = symbolOf(w.mkt, w.code);
-                const q = sym ? watchQuotes[sym] : undefined;
-                const usable = q !== undefined && q.status === "ok" && (q.price ?? 0) > 0;
-                const overlap = w.sector !== "" && heldSectors.has(w.sector);
-                return (
-                  <div
-                    className="list-item" data-od-id={`watch-item-${i}`} key={w.code}
-                    style={{ cursor: "pointer" }} onClick={() => navigate(`/analysis?code=${w.code}`)}
-                  >
-                    <span className="li-main">
-                      <span className="li-title">
-                        {w.name} <span className="code num">{w.code}</span>
-                        {overlap && <span className="pill warn">行业重叠</span>}
-                      </span>
-                      <span className="li-desc">
-                        {[`${w.mkt} · ${KIND_LABEL[w.kind]}`, w.sector, w.note].filter(Boolean).join(" · ")}
-                      </span>
-                    </span>
-                    <span className="li-right" style={{ display: "flex", alignItems: "center", gap: 10 }}>
-                      <span>
-                        <span className="num" style={{ fontSize: 13 }}>
-                          {usable ? fmt(q.price ?? 0, priceDecimals(w.kind)) : "—"}
+              <div className="list dcap dcap-watch" id="watch-list">
+                {watchRows.map((w, i) => {
+                  const sym = symbolOf(w.mkt, w.code);
+                  const q = sym ? watchQuotes[sym] : undefined;
+                  const usable = q !== undefined && q.status === "ok" && (q.price ?? 0) > 0;
+                  const overlap = w.sector !== "" && heldSectors.has(w.sector);
+                  const sub = [`${w.mkt} · ${KIND_LABEL[w.kind]}`, w.sector, w.note].filter(Boolean).join(" · ");
+                  return (
+                    <div
+                      className="list-item" data-od-id={`watch-item-${i}`} key={w.code}
+                      style={{ cursor: "pointer" }} onClick={() => navigate(`/analysis?code=${w.code}`)}
+                    >
+                      <span className="li-main">
+                        <span className="li-title">
+                          {w.name} <span className="code num">{w.code}</span>
+                          {overlap && <span className="pill warn">行业重叠</span>}
                         </span>
-                        {usable && q.chg_pct !== null && q.chg_pct !== undefined && (
-                          <span className={`num ${dirClass(q.chg_pct)}`} style={{ fontSize: 11.5, display: "block" }}>
-                            {pct(q.chg_pct)}
-                          </span>
-                        )}
+                        <span className="li-desc" title={sub}>{sub}</span>
                       </span>
-                      <button
-                        className="btn btn-sm" title={`移除 ${w.name}`}
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          void removeWatch(w.code, w.name);
-                        }}
-                      >
-                        ×
-                      </button>
-                    </span>
-                  </div>
-                );
-              })
+                      <span className="li-right" style={{ display: "flex", alignItems: "center", gap: 10 }}>
+                        <span>
+                          <span className="num" style={{ fontSize: 13 }}>
+                            {usable ? fmt(q.price ?? 0, priceDecimals(w.kind)) : "—"}
+                          </span>
+                          {usable && q.chg_pct !== null && q.chg_pct !== undefined && (
+                            <span className={`num ${dirClass(q.chg_pct)}`} style={{ fontSize: 11.5, display: "block" }}>
+                              {pct(q.chg_pct)}
+                            </span>
+                          )}
+                        </span>
+                        <button
+                          className="btn btn-sm" title={`移除 ${w.name}`}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            void removeWatch(w.code, w.name);
+                          }}
+                        >
+                          ×
+                        </button>
+                      </span>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+            {/* 添加表单 = 卡内覆盖面板：展开时只吃列表可视高度，卡的外框与整行高度不动 */}
+            {adding && (
+              <form className="dform" onSubmit={(e) => void submitAdd(e)}>
+                <div className="dform-grid">
+                  {field("代码 *（6 位）", (
+                    <input
+                      className="input num" inputMode="numeric" maxLength={6} placeholder="002415" autoComplete="off"
+                      value={form.code} onChange={(e) => setForm((f) => ({ ...f, code: e.target.value }))}
+                    />
+                  ))}
+                  {field("名称 *", (
+                    <input
+                      className="input" placeholder="海康威视" autoComplete="off"
+                      value={form.name} onChange={(e) => setForm((f) => ({ ...f, name: e.target.value }))}
+                    />
+                  ))}
+                  {field("市场", (
+                    <select className="select" value={form.mkt} onChange={(e) => setForm((f) => ({ ...f, mkt: e.target.value }))}>
+                      <option value="SH">SH · 沪</option>
+                      <option value="SZ">SZ · 深</option>
+                      <option value="BJ">BJ · 北交所</option>
+                    </select>
+                  ))}
+                  {field("类型", (
+                    <select className="select" value={form.kind} onChange={(e) => setForm((f) => ({ ...f, kind: e.target.value }))}>
+                      <option value="stock">股票</option>
+                      <option value="etf">ETF / 基金</option>
+                      <option value="cb">可转债</option>
+                    </select>
+                  ))}
+                  {field("涨跌停 %（可空）", (
+                    <input
+                      className="input num" inputMode="numeric" placeholder="按板块推断"
+                      title="ETF 无法由代码推断（03 §2），建议显式填写；留空 = 后端按板块推断"
+                      value={form.limitPct} onChange={(e) => setForm((f) => ({ ...f, limitPct: e.target.value }))}
+                    />
+                  ))}
+                  {field("行业（可空）", (
+                    <input
+                      className="input" placeholder="电子" autoComplete="off"
+                      value={form.sector} onChange={(e) => setForm((f) => ({ ...f, sector: e.target.value }))}
+                    />
+                  ))}
+                  {field("备注（可空）", (
+                    <input
+                      className="input" placeholder="观察：AI 视觉商业化" autoComplete="off"
+                      value={form.note} onChange={(e) => setForm((f) => ({ ...f, note: e.target.value }))}
+                    />
+                  ), true)}
+                </div>
+                <div className="dform-actions">
+                  <button className="btn btn-primary btn-sm" type="submit">保存自选</button>
+                  <span className="hint" style={{ margin: 0 }}>留空即清空该字段（整行覆盖，03 §12）</span>
+                </div>
+              </form>
             )}
           </div>
           <div className="card-foot">
-            <span className="hint" style={{ margin: 0 }}>提示：与现有行业重叠的标的会标注，避免「换了个名字加仓同一个风险」。</span>
+            <span className="hint">重叠标注 = 防「换了个名字加仓同一个风险」。</span>
+            <span className="dcount">共 {watchRows.length} 只</span>
           </div>
         </section>
       </div>
-
-      {/* 收盘摘要（15:05 归档快照原值 + push_log 留痕，不现编文案） */}
-      <section className="card" data-od-id="daily-brief" style={{ marginTop: 16 }}>
-        <div className="card-head">
-          <div>
-            <div className="card-title">助理收盘摘要</div>
-            <div className="card-sub">15:05 自动生成，数字摘要推送绑定的微信/QQ 会话</div>
-          </div>
-          <div className="head-actions">
-            <span className="pill">{lastSnap ? `${lastSnap.ts} 归档` : "待首个快照"}</span>
-          </div>
-        </div>
-        <div className="card-body">
-          {isEmpty ? (
-            <div className="grid g-3" id="brief">
-              {EMPTY_STEPS.map(([t, b], i) => (
-                <div data-od-id={`brief-empty-${i}`} key={t}>
-                  <div className="eyebrow">{String(i + 1).padStart(2, "0")} · {t}</div>
-                  <p style={{ marginTop: 9, fontSize: 13, lineHeight: 1.7, color: "var(--fg-2)", maxWidth: "60ch" }}>{b}</p>
-                </div>
-              ))}
-            </div>
-          ) : brief.length > 0 ? (
-            <div className="grid g-3" id="brief">
-              {brief.map(([t, b], i) => (
-                <div data-od-id={`brief-item-${i}`} key={t}>
-                  <div className="eyebrow">{String(i + 1).padStart(2, "0")} · {t}</div>
-                  <p style={{ marginTop: 9, fontSize: 13, lineHeight: 1.7, color: "var(--fg-2)", maxWidth: "60ch" }}>{b}</p>
-                </div>
-              ))}
-            </div>
-          ) : (
-            <p className="hint" style={{ margin: 0 }}>
-              收盘摘要读的是 15:05 归档的净值快照（recalc 原值）——录入持仓后的首个交易日收盘起，这里开始出现当日归档数字与复盘留痕。
-            </p>
-          )}
-        </div>
-      </section>
 
       <div className="footnote" data-od-id="dash-disclaimer">
         <span style={{ color: "var(--muted)" }}>i</span>

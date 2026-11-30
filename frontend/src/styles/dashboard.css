@@ -1,0 +1,131 @@
+/* 总览仪表盘专属样式（P7-T19 布局收口：三段等高带 + 行预算封顶）。
+   本屏原先只用通用 .g-main + 内联 style，页面呈「双-满-双-满」且各卡高度互不相关，
+   三条根因与对策：
+   ① 全局 .g-main 是 align-items:start（同行两列不等高，短的一侧底部留白）且
+      **≤1360px 直接塌单列**（ui.css 响应式），1366/1280 笔记本上七张卡全宽纵排——
+      本屏改用自持的 .dband：align-items:stretch 让行内盒高相等，塌陷阈值降到 1100；
+   ② 列表卡「有几条就长多高」（归因条数 = 持仓数、预警数、自选数各自独立，持仓表还
+      继承了 .tbl-wrap 那张给整页主表用的 dvh 封顶公式）——改为**行预算封顶 + 有界
+      滚动 + 卡脚计数**，卡高与数据量解耦（行高令牌 --row-* 与行内容一一对应）；
+   ③ 自选「＋添加」表单展开把整行撑高——表单改**卡内覆盖面板**（.dslot + .dform），
+      只吃列表可视高度，卡的外框不动。
+   通用类（card / list / tbl / field / btn / pill / empty-hero…）仍走 ui.css，
+   本文件只留本屏小件；栅格与等高带的规则条文见 docs/05，区块清单见 docs/02。 */
+
+/* ============================================================
+   等高带（band）：三段共用同一列宽比 → 竖向沟槽上下贯通
+   ============================================================ */
+.dband {
+  display: grid;
+  grid-template-columns: minmax(0, 1.7fr) minmax(0, 1fr);
+  gap: 16px;
+  align-items: stretch;
+}
+.dband + .dband { margin-top: 16px; }
+
+/* 带内卡片 = 弹性列：body 吃满剩余高，卡脚永远贴底（一行两卡底边同一条线） */
+.dband .card { display: flex; flex-direction: column; min-height: 0; }
+.dband .card > .card-body { flex: 1 1 auto; min-height: 0; }
+.dband .card > .card-foot { margin-top: auto; }
+
+/* 右列叠卡（净值带「钱在哪里 + 当日归因」）：首块按内容高，次块吸收剩余 */
+.dstk { display: grid; grid-template-rows: auto minmax(0, 1fr); gap: 16px; min-height: 0; }
+
+/* ============================================================
+   行预算与有界滚动（--row-* 即该行型的实测盒高，封顶 = 行数 × 行高）
+   ============================================================ */
+.dband { --row-bar: 25px; --row-watch: 58px; --row-hold: 60px; --row-alert: 68px; --thead-h: 38px; }
+
+/* 滚动槽：既是覆盖面板的定位容器，也是「吸收剩余高度」的那一层 */
+.dslot { position: relative; display: flex; flex-direction: column; min-height: 0; flex: 1 1 auto; }
+.dcap { flex: 1 1 auto; min-height: 0; overflow-y: auto; overscroll-behavior: contain; }
+.dband .dcap-bar   { max-height: calc(var(--row-bar) * 5); }
+.dband .dcap-alert { max-height: calc(var(--row-alert) * 4); }
+.dband .dcap-watch { max-height: calc(var(--row-watch) * 6); }
+/* 持仓表：表头常驻 + 5 行；覆盖 ui.css 的整页 dvh 公式（本屏表格不是页面主体） */
+.dband .dcap-hold  { max-height: calc(var(--thead-h) + var(--row-hold) * 5); overflow-x: auto; }
+
+/* 列表行等高：内边距收紧、行高钉住、描述单行省略（全文进 title，靠 hover 读） */
+.dband .dcap-alert .list-item,
+.dband .dcap-watch .list-item { padding: 10px 18px; }
+.dband .dcap-alert .list-item { min-height: var(--row-alert); }
+.dband .dcap-watch .list-item { min-height: var(--row-watch); }
+.dband .li-desc {
+  display: -webkit-box; -webkit-line-clamp: 1; -webkit-box-orient: vertical; overflow: hidden;
+}
+.dband .li-title { min-width: 0; }
+.dband .li-title > span, .dband .li-title { overflow: hidden; }
+.dband .li-title .pill { flex: none; }
+
+/* 空态也要占住预算高度：卡内居中，不随文案长短把卡撑成不同高度 */
+.dband .dslot > .empty-hero { flex: 1 1 auto; justify-content: center; min-height: calc(var(--row-alert) * 2); }
+.dband .dslot > .empty {
+  flex: 1 1 auto; display: grid; place-items: center; padding: 24px 18px;
+  min-height: calc(var(--row-hold) * 2);
+}
+
+/* 卡脚：左侧说明 + 右侧计数（计数是现算条数，不做「超出可滚动」这类会随断点说谎的话） */
+.dband .card-foot .hint { margin: 0; }
+.dcount { margin: 0 0 0 auto; font-size: 11.5px; color: var(--muted); font-variant-numeric: tabular-nums; white-space: nowrap; }
+/* 滚动区始终留出滚动条槽 = 「这里还有内容」的常驻暗示，不靠文案承诺 */
+.dcap { scrollbar-gutter: stable; scrollbar-width: thin; }
+
+/* ============================================================
+   净值卡：KPI 三块等分（原 flex-wrap 在窄列会掉行）+ 图表居中吸余
+   ============================================================ */
+.dequity-body { display: flex; flex-direction: column; }
+.dkpis { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 18px; margin-bottom: 14px; }
+.dkpis > div { min-width: 0; }
+.dchart { flex: 1 1 auto; display: flex; flex-direction: column; justify-content: center; min-height: 0; }
+/* 图例改卡脚：底边一条发丝线，两卡的收尾线对齐 */
+.dband .card-foot.legend { flex-wrap: wrap; row-gap: 6px; }
+.dband .card-foot.legend .dhint { margin-left: auto; }
+
+/* ============================================================
+   自选表单：卡内覆盖面板（展开不动卡高）
+   ============================================================ */
+.dform {
+  position: absolute; inset: 0; z-index: 3;
+  background: var(--surface); border-top: 1px solid var(--border);
+  padding: 14px 18px 16px; overflow-y: auto; overscroll-behavior: contain;
+  box-shadow: var(--shadow-sm);
+}
+.dform-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0 12px; }
+.dform-grid > .field { margin-bottom: 12px; min-width: 0; }
+.dform-grid > .field-wide { grid-column: 1 / -1; }
+.dform-actions { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin-top: 2px; }
+/* 空列表时槽位只有两行高，装不下表单——展开即把槽位抬到表单所需（:has 不支持时退化为面板内滚动，仍可用） */
+.dband .dslot:has(> .dform) { min-height: 250px; }
+
+/* ============================================================
+   收盘摘要：满宽三列横排 → 1fr 列内竖排三段（g-3 在 ≤1180 会剩 2+1 孤行）
+   三段等分卡高、发丝分隔——与同带预警卡的底边对齐时不会出现「半空卡」
+   ============================================================ */
+.dbrief { display: flex; flex-direction: column; }
+.dband .dslot > .dbrief { flex: 1 1 auto; }
+.dbrief > div { flex: 1 1 0; min-height: 0; display: flex; flex-direction: column; justify-content: center; padding: 10px 0; border-bottom: 1px dashed var(--border); }
+.dbrief > div:first-child { padding-top: 0; }
+.dbrief > div:last-child { padding-bottom: 0; border-bottom: 0; }
+.dbrief p { margin-top: 7px; font-size: 12.5px; line-height: 1.65; color: var(--fg-2); }
+
+/* ============================================================
+   响应式：本屏塌陷阈值 1100（晚于全局 .g-main 的 1360，宽屏带不提前散架）
+   ============================================================ */
+@media (max-width: 1100px) {
+  .dband { grid-template-columns: minmax(0, 1fr); }
+  .dstk { grid-template-rows: auto auto; }
+  .dband .dcap-hold { max-height: calc(var(--thead-h) + var(--row-hold) * 4); }
+  .dband .dcap-watch { max-height: calc(var(--row-watch) * 5); }
+  .dband .dcap-alert { max-height: calc(var(--row-alert) * 3); }
+}
+@media (max-width: 520px) {
+  .dkpis { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .dform-grid { grid-template-columns: minmax(0, 1fr); }
+  .dband .dcap-hold { max-height: calc(var(--thead-h) + var(--row-hold) * 3); }
+}
+/* 打印/导出：封顶解除，滚动区全量铺开的责任交给分页 */
+@media print {
+  .dband { grid-template-columns: minmax(0, 1fr); }
+  .dcap { max-height: none !important; overflow: visible !important; }
+  .dform { position: static; }
+}
