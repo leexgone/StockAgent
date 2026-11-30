@@ -72,9 +72,11 @@ wechat = false
 auto_approve = true
 # 通道库隔离前提（ADR-0011）：true 会把 robit 会话库指到 ~/.robit/memory/ 撞库——保持 false。
 global_storage = false
-# 单回合智能体步数上限（robit 文档键位，意图 = 50 轮）。注意：robit 0.8.0 只解析不
-# 消费——回合循环硬编码 20 轮，实际更早撞的是 [app.context] max_tool_calls_per_turn
-# （缺省 30）；接线缺口登记在 docs/07 R18，框架侧落地后本值即生效。
+# 单回合智能体步数上限：一步 = 一次 LLM 调用 + 它要执行的那批工具。robit 0.9.0 起
+# 真正生效（此前该键零读取点、改它无效，docs/07 R18 已收口）；缺省或写 0 回落 20。
+# 与 [app.context] max_tool_calls_per_turn（缺省 30，管回合内工具调用**总数**）是两套
+# 独立闸门：每步只调一个工具先撞这里，每步并行调多个工具才可能先撞那边。
+# 触顶不再是错误：回合以中文提示收尾（含已消耗步数/调用数，回「继续」接着做）。
 max_steps = 50
 log_level = "info"
 log_file = true

@@ -65,14 +65,14 @@ read/bash 自动解析，ADR-0014）。落盘卫生规则复刻 robit-agent medi
 （R12 诉求上游公开）；axum 因此启用 `multipart` feature。
 
 QQ IM 通道（P7-T2/T5，ADR-0011）：`[zimu.channels].qq = true` 时 zimu-server 内
-挂 `ChatbotManager<BoundOnly<QqPlatformAdapter>>`（robit-chatbot 0.8.0 库面消费，
+挂 `ChatbotManager<BoundOnly<QqPlatformAdapter>>`（robit-chatbot 0.9.0 库面消费，
 robit-qq 二进制不复用）——缺省停用 fail-closed；入站过绑定白名单（`channel_bindings`
 表，未绑定静默丢弃 + 日志留 chat_id），出站推送（T6：预警 + 15:05 净值摘要，
 文案过 QQ markdown 清洗、逐目标 push_log）；重连归 adapter 内置 supervisor，
 宿主循环只兜残余退出。health 透出 `qq_online`。
 
 微信 IM 通道（P6-T2，ADR-0017 / C4 关闭）：`[zimu.channels].wechat = true` 时挂
-`ChatbotManager<BoundOnly<WechatPlatformAdapter>>`（robit-wechat 0.8.0 库面消费）——
+`ChatbotManager<BoundOnly<WechatPlatformAdapter>>`（robit-wechat 0.9.0 库面消费）——
 微信官方 **iLink AI Bot**（1:1 私聊，chat_id 恒 `private:{ilink_user_id}`；出站
 长轮询**无需公网回调**）。与 QQ 同 working_dir 共 robit.db，会话按
 `(chat_id, source, namespace)` 隔离（R8④ 收口，不拆目录——人格/记忆跨通道同源）；
@@ -90,7 +90,7 @@ health 透出 `wechat_online` + `qq_enabled`/`wechat_enabled`（启动开关快�
 ```powershell
 # 先停 zimu-server——WechatState::save 非原子整文件覆盖且运行中无互斥，
 # 健康期并发登录写入的新 token 会被 adapter 旧内存快照覆盖（ADR-0017 D3 / R13④）
-cargo install robit-wechat --version 0.8.0   # 或 robit 仓 cargo run -p robit-wechat -- login
+cargo install robit-wechat --version 0.9.0   # 或 robit 仓 cargo run -p robit-wechat -- login
 robit-wechat -w e:\Github\StockAgent\backend login   # 终端二维码 + 配对码，一次性换长期 token
 # 0.3.1 起 login 支持 Ctrl+C 取消（不写半成品 state 文件）
 # 产物 backend/.robit/wechat-state.json（含 bot_token 凭据，已被 **/.robit/* gitignore
@@ -404,7 +404,34 @@ COALESCE 语义——`None` 字段保持原值（数据层配置的 ETF `limit_p
 
 ## 运行 zimu-agent-cli（调试 REPL）
 
-robit 全家消费 crates.io 正式版 `0.8.0`（0.8.0 = 计划任务 M2/M3（GUI/Web 接线 +
+robit 全家消费 crates.io 正式版 `0.9.0`（2026-11-30 发版，**第八轮回路 R18 收口**，
+事故驱动：子木 NAS 微信端实吃「❌ Error: Agent internal error: Max iterations
+reached (20)」而 `[app] max_steps` 配了毫无效果）：`[app] max_steps` **自此真正生效**
+——该键此前被解析、被文档推荐却全仓零读取点，回合上限硬编码在 `run_agent_loop` 与
+`run_skill_turn` 两处裸字面量 20。新公开面：`Agent::with_max_steps(Option<usize>)`
+（builder 范式同 `with_retry_settings`）+ `max_loop_iterations()` getter +
+`DEFAULT_MAX_LOOP_ITERATIONS = 20`；主循环 / 技能循环 / `/context` 报告分母三处同读
+一个字段；`None` 与 `Some(0)` 都回落 20（`0` 按笔误处理并 warn，刻意不解释成「无限」）。
+**两处行为变更**：① 写了 `max_steps` 的部署回合长度随之改变（子木 NAS 卷现值 20 =
+旧硬编码同值，升级无感；要抬得手改卷内 config，播种永不覆盖）；② 触顶不再发
+`AgentEvent::Error`（旧形态即那条 ❌），改为与 `max_tool_calls_per_turn` 分支同构的
+正常收尾——中文提示（已消耗步数 / 工具调用数 + 「回复『继续』」指引）+ `TurnComplete`，
+并补 `warn`（步数 / 调用数 / session / 上限来源）与 `Agent started` info 带当时生效
+上限（此前该分支零日志，远端部署事后无从查起）。两闸关系由 robit 文档钉死：每步只调
+一个工具先撞步数上限，每步并行调多个工具才可能先撞 `[app.context]
+max_tool_calls_per_turn`（缺省 30）。同批新能力（公开 API 纯新增、无签名变更）：
+`/context` 上下文自省（`ContextReport` 全族 + `Agent::context_watcher()` 本地读快照
+主路径 + `AgentEvent`/`WebEvent::ContextInfo` 兜底帧）与**回合取消** `TurnCancel`
+（`Agent::turn_cancel()`；TUI `Ctrl+D` / GUI 停止按钮 / Bot `/stop` 自此真掐断当前回合，
+此前三个前端的"停止"只是往 `message_rx` 队尾塞消息、最长要等整回合跑完）——子木
+**只补两处穷举 match 编译臂，功能面不接**（拍板案见 `docs/07` C18/C19）。另有
+`robit-chatbot::shutdown` 三来源终止（console event / stdin `0x03`·`0x1c` / SIGTERM，
+第二次请求强退）、出站媒体下载超时（connect 10s / read 90s）、`legacy_truncate`
+轮次口径修复。子木适配面 = 两处穷举 match 补臂（zimu-agent-cli `ContextInfo` 打印
+robit 侧渲染结果 / zimu-server chat_record `ContextInfo` 归不入库组）+ `max_steps`
+接线（装配线 `AgentCore::max_steps()` 一处、构造点三处：Web 桥两处 + CLI 一处；IM 侧
+ChatbotManager `spawn_session_agent` 内部已接线零改动）；rusqlite 维持 0.43 无连带。
+上一版 0.8.0（计划任务 M2/M3（GUI/Web 接线 +
 GUI 管理面板，TUI 取消）+ LLM 请求挂起修复，2026-11-25 发版）：传输层 reqwest
 超时（connect 10s / read 90s / pool_idle 15s / keepalive 30s）+ 调用层首包 60s、
 SSE chunk 90s 空闲守卫转 `LlmError::Timeout` 释放卡死循环 + `[app.retry]` 配置节
@@ -581,7 +608,7 @@ fixtures，两边实现永不互相「对拍」，只对黄金向量。
 ## 目录
 
 ```text
-Cargo.toml                  workspace（robit crates 消费 crates.io 0.8.0 正式版 + robit-wechat，其余依赖版本与 robit workspace 对齐）
+Cargo.toml                  workspace（robit crates 消费 crates.io 0.9.0 正式版 + robit-wechat，其余依赖版本与 robit workspace 对齐）
 crates/zimu-server/         主服务：health + 静态托管 + Agent SSE 会话 + 持仓录入/直接维护 API + 行情 API + 预警/快照/留痕 API + 建议留档 API + 自选 API + OpenAPI 契约（Ctrl+C 优雅关闭）
                             ├─ lib.rs            /api/* 业务路由装配（api_router + /api/openapi.json，集成测试同一入口）
                             ├─ main.rs           启动接线（store/market 先于 Agent 装配——工具与 HTTP 同句柄；调度器 spawn + 复盘回调接 WebBridge，P4-T7；robit 配置缺失时优雅降级；bin 侧契约键集单测）

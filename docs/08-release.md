@@ -112,6 +112,8 @@ docker compose pull && docker compose up -d
 
   然后 `docker compose restart zimu`（播种永不覆盖，升级不会自动加这一节）。启用后微信/QQ 绑定会话可自然语言创建提醒/周期任务 + `/schedule` 直管；Web/CLI 工具如实报不可用（robit 0.8.0 的 M2 Web 接线件不消费，ADR-0022 补记）。人格计划任务纪律条同款不覆盖语义——可选对照 `/app/defaults/agent.md` 手工合并（工具描述自带核心纪律，不合并也能用）。停用 = `enabled = false` 重启即全关。
 - **LLM 超时/重试（robit 0.8.0 起）**：默认生效、**无需任何动作**——挂起请求不再永久卡死（首包 60s / 流空闲 90s 守卫 + 瞬时错误退避重试 3 次）。想自定义重试参数可在卷内 config 追加可选节 `[app.retry]`（`max_retries` / `initial_backoff_ms` / `max_backoff_ms`，缺省即文档默认；超时两层为固定值不吃配置）。
+- **单回合步数上限（robit 0.9.0 起 `[app] max_steps` 真正生效，docs/07 R18）**：升级本身不改行为——卷内 config 历来写的 `max_steps = 20` 与旧硬编码同值。要让长链任务（多标的批量建议、附件多步解析）跑得更久，编辑 `/data/.robit/config.toml` 把该值改大（如 `50`）后 `docker compose restart zimu`（卷内文件播种永不覆盖）。**两闸并存**：步数上限（一步 = 一次 LLM 调用 + 它那批工具）与 `[app.context] max_tool_calls_per_turn`（缺省 30，回合内工具调用总数）——每步只调一个工具先撞前者，每步并行调多个才可能先撞后者。**触顶不再是故障**：旧形态那条「❌ Error: Agent internal error: Max iterations reached (20)」已退役，改为中文提示收尾（含已消耗步数/调用数，回「继续」接着做），并落 `warn` 日志（此前该分支零日志，事后无从查起）。
+- **IM `/stop`（robit 0.9.0 起真生效）**：微信/QQ 会话里发 `/stop` 可掐断进行中的回合（此前只是往队尾塞消息、要等整回合跑完）。零配置零动作；如实边界 = 已发出的那批工具会跑完，长 bash 的进程级中断归 robit。Web 侧「停止生成」按钮未接（`docs/07` C19 待拍板）。
 - 版本真值：`/api/health` 的 `version` 字段 = 镜像版本（与 git tag 一致）。
 - 回滚：compose `image:` 钉旧版 tag（如 `ghcr.io/leexgone/zimu:v0.1.0`）重新 up。
 
