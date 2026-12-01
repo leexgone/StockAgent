@@ -115,7 +115,7 @@ robit-wechat -w e:\Github\StockAgent\backend login   # 终端二维码 + 配对�
 | `GET /api/chat/stream` | SSE 事件流：首帧 `connected`，随后 `text_delta` / `thinking_delta` / `tool_call` / `tool_result` / `skill_triggered` / `async_tool_completed` / `context_info`（`/context` 自省报告，ADR-0030：宿主就地渲染且不写会话档案）/ `confirm_request` / `turn_complete` / `error`（形状见 `agent_bridge.rs` 的 `SseEvent`） |
 | `POST /api/chat` | multipart/form-data（`text` 字段可空 + `files` 文件字段多选）→ 202，回复经 SSE 流出；附件落盘 media/ 注入 Agent（ADR-0015），超限 413 |
 | `POST /api/chat/confirm` | `{"tool_call_id":"…","approved":true}` 回填工具确认 |
-| `POST /api/chat/cancel` | 取消当前轮次 |
+| `POST /api/chat/cancel` | 取消进行中的回合（`Agent::turn_cancel()` 句柄，ADR-0031）：202 已停止 / 409 当前没有进行中的回合 / 503 Agent 未退出——按实际结果分档，不再无脑承诺「已取消」；同时发 `FrontendMessage::Cancel` 停异步长跑任务。如实边界：正在执行的那批工具会跑完 |
 
 「智能问答」视图的会话面板（`frontend/src/components/ChatPanel.tsx`，工作台首页点
 侧栏「智能问答 / 问一句」或对应入口卡进入，P2-T4 起）即消费这组端点；
@@ -426,7 +426,7 @@ max_tool_calls_per_turn`（缺省 30）。同批新能力（公开 API 纯新增
 `/context` 上下文自省（`ContextReport` 全族 + `Agent::context_watcher()` 本地读快照
 主路径 + `AgentEvent`/`WebEvent::ContextInfo` 兜底帧）与**回合取消** `TurnCancel`
 （`Agent::turn_cancel()`；TUI `Ctrl+D` / GUI 停止按钮 / Bot `/stop` 自此真掐断当前回合，
-此前三个前端的"停止"只是往 `message_rx` 队尾塞消息、最长要等整回合跑完）——`/context` **已消费**（ADR-0030 / `docs/07` C18 关闭，见下段），回合取消 `TurnCancel` 仍**只补编译臂、功能面不接**（拍板案 `docs/07` C19）。另有
+此前三个前端的"停止"只是往 `message_rx` 队尾塞消息、最长要等整回合跑完）——两者**均已消费**：`/context` 见 ADR-0030 / `docs/07` C18 关闭（下段），回合取消见 ADR-0031 / C19 关闭（Web 侧此前是**假按钮**：端点与「取消」都在，发的却是必然排队的 `FrontendMessage::Cancel`；本项改真停并按 202/409/503 分档回显）。另有
 `robit-chatbot::shutdown` 三来源终止（console event / stdin `0x03`·`0x1c` / SIGTERM，
 第二次请求强退）、出站媒体下载超时（connect 10s / read 90s）、`legacy_truncate`
 轮次口径修复。子木适配面 = 两处穷举 match 补臂（zimu-agent-cli `ContextInfo` 打印
@@ -447,6 +447,24 @@ robit-web additive 帧 → 本服务 SSE **原样转发**（帧清单见 `openap
 不做半边：常驻占用指示器（要 `Agent::context_watcher()` 句柄得把 `Agent` 构造挪出 `tokio::spawn`，
 与 C19 Web 半边同一处结构改动；且 `WebFrontend` 的 broadcast `Sender` 私有、宿主塞不进自定义帧，
 投递面只剩新增 REST 端点）；`zimu-agent-cli` 侧仍打印 robit `render()` 结果（0.9.0 到货时已接）。
+
+**回合取消 `TurnCancel` 的消费面（ADR-0031，2026-12-01，`docs/07` C19 关闭）**：这是**补洞**不是加功能——
+落地 C18 时发现 `POST /api/chat/cancel` 与 chat 屏「取消」按钮早已存在，走的却是
+`FrontendMessage::Cancel`（robit `cancel.rs` 模块文档自陈：`run_turn()` 期间 `message_rx` 根本不被读取），
+且无论有无回合都回 202「已请求取消当前轮次」——一个做不到的公开承诺。改法：`spawn_agent` 把
+`Agent::new/with_history` **挪出 `tokio::spawn`**（构造同步，挪出零成本；句柄必须在 Agent 被 move 进任务前取）
+→ `AgentBridge.turn_cancel` → `cancel_turn()` **两层都停**：`TurnCancel::cancel()` 停回合（不再发起下一次
+LLM 调用、不再执行尚未开跑的工具批次、已流出正文保留）+ 继续发 `Cancel` 停异步长跑任务（生图那类，
+`TurnCancel` 只管回合循环碰不到）。端点按 `cancel()` 的 `bool` 分档 **202 / 409 / 503**；前端
+`src/lib/chatTurn.ts` 出 `cancelNotice`（逐档文案，202 必带「这批工具会跑完」）与 `turnInFlight`
+（按钮可用性取自线程状态：未定稿正文段 / 未闭思考段 / 无结果工具调用——盘后链注入的 `/复盘` 与
+第二个标签页的回合都是 `busy=false` 但流在走）。档案侧 `chat_record.rs` 两条规则：半截正文带框架标记
+`[⏹ 已取消本回合，未继续调用工具]` **一起留档**，整轮只有标记则**不落 assistant 行**（不是模型说的话，
+回灌会造话）。**真实边界（与框架一致，不许在文案里抹平）**：正在执行的那批工具会跑完——`bash` 没有
+进程级 kill、工具也不轮询 `cancel_token`；流式中途中断时未执行的 `tool_calls` 一律丢弃（OpenAI 协议纪律，
+否则整会话下轮 400）。确认挂起期间取消仍不可达（robit 的 `request_tool_confirmation` 不 select token；
+zimu 因 ADR-0014 `auto_approve=true` 不承重，洞本身记 `07` C13 / R11⑨）。
+
 
 上一版 0.8.0（计划任务 M2/M3（GUI/Web 接线 +
 GUI 管理面板，TUI 取消）+ LLM 请求挂起修复，2026-11-25 发版）：传输层 reqwest
