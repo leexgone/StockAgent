@@ -13,6 +13,7 @@ import {
   type ContextMode,
   type ContextReport,
 } from "../lib/context";
+import { cancelFetchFailure, cancelNotice, turnInFlight } from "../lib/chatTurn";
 
 /**
  * 子木会话面板 —— 真实 Agent SSE 线程（P2-T3 验证链路；P5-T2 起即 chat 屏的
@@ -311,6 +312,9 @@ export default function ChatPanel({ agentOnline, prefill, clearNonce, persistKey
   //（与 2026-11-28 流式渲染三连修同一个瓶颈）。
   let liveSeq = 0;
   const rowKeys = entries.map((e) => e.key ?? `l${liveSeq++}`);
+  // 「取消」按钮的可用性取自线程状态而非 busy（ADR-0031）：盘后链注入的 /复盘、
+  // 第二个标签页发的回合都会让流在走而 busy=false，那时按钮不该按不动
+  const inFlight = turnInFlight(entries, busy);
 
   /** 发送核心：手动提交与 send=1 深链自动发送共用（入口不同，链路与留痕完全一致）。
    *  ADR-0015：multipart/form-data（text + files），浏览器自设 boundary 不手设
@@ -388,7 +392,16 @@ export default function ChatPanel({ agentOnline, prefill, clearNonce, persistKey
   };
 
   const cancel = async () => {
-    await fetch("/api/chat/cancel", { method: "POST" });
+    // 真取消走后端 TurnCancel 句柄（ADR-0031）；回显按状态码分档——202「停了」与
+    // 409「没东西可停」是两件事，旧实现两者都回一句「已请求取消」属于假承诺。
+    let n: { text: string; error: boolean };
+    try {
+      const r = await fetch("/api/chat/cancel", { method: "POST" });
+      n = cancelNotice(r.status);
+    } catch (e) {
+      n = cancelFetchFailure(e);
+    }
+    setEntries((prev) => [...prev, { kind: "notice", level: n.error ? "error" : "info", text: n.text }]);
   };
 
   /** 收附件（📎 选择 / 拖拽 / 粘贴共用）：客户端预检大小与数量、去重；
@@ -556,7 +569,13 @@ export default function ChatPanel({ agentOnline, prefill, clearNonce, persistKey
             >
               发送
             </button>
-            <button type="button" className="btn" onClick={() => void cancel()} disabled={!busy}>
+            <button
+              type="button"
+              className="btn"
+              onClick={() => void cancel()}
+              disabled={!inFlight}
+              title="停止本回合：不再继续调用模型；正在执行的那批工具会跑完"
+            >
               取消
             </button>
           </form>

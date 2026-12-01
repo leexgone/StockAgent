@@ -1724,8 +1724,15 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
-            /** @description 已请求取消当前轮次 */
+            /** @description 已取消进行中的回合：不再发起下一次模型调用、不再执行尚未开跑的工具批次；**正在执行的这批工具会跑完**（robit 无进程级 kill），已流出的正文保留并入档、尾部带框架取消标记 */
             202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description 当前没有进行中的回合（text/plain）——如实区分「已停止」与「没东西可停」，不空口承诺已取消 */
+            409: {
                 headers: {
                     [name: string]: unknown;
                 };

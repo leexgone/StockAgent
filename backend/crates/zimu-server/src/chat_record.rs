@@ -11,6 +11,8 @@
 //!   **不回灌上下文**——回灌会把行情/持仓陈旧数字喂回模型，违反 03「派生数字现算」）；
 //! - `turn_complete` 定稿 assistant 段；`/clear` 的固定回包
 //!   `"[Conversation history cleared]"` 特判丢弃（档案里不留确认噪音）；
+//!   取消回合的流尾标记 `"[⏹ 已取消本回合…]"` **跟着半截正文留档**（被打断是事实），
+//!   但整轮只有标记时不落行（那句不是模型说的话，ADR-0031）；
 //! - recorder 自身丢帧（broadcast Lagged）→ 当轮 assistant 尾部如实标注
 //!   「（事件流丢帧，档案不完整）」——档案宁可标注不完整，不静默缺字；
 //! - `skill_triggered` / `confirm_request` / `async_tool_completed` / `error`
@@ -26,6 +28,15 @@ pub const WEB_SESSION: &str = "web";
 
 /// `/clear` 后 agent 的固定回执文本（robit-agent 硬编码；档案特判丢弃用）。
 const CLEAR_ACK: &str = "[Conversation history cleared]";
+
+/// 取消回合时 robit-agent 追加到流尾的固定标记（`agent.rs` step 边界检查点硬编码，
+/// ADR-0031）。档案处理与 `CLEAR_ACK` **刻意不同**：
+/// - 标记**跟着半截正文一起留档**——「这段回答是被打断的」是事实，抹掉它档案就会
+///   把一段没说完的话伪装成说完了（与丢帧标注同一条诚实原则）；
+/// - 但若整轮**只有**标记、一个字都没流出，则不落 assistant 行——那句框架回执不是
+///   模型说过的话，落库后复活会把它当成 assistant 的正文回灌进上下文。
+///   这一轮真正发生过什么，由 tool 兜底行（`result=null`）如实表达。
+const CANCEL_ACK: &str = "[⏹ 已取消本回合，未继续调用工具]";
 
 /// 待写入行（调用方逐条 `Store::append_chat_message`，ts 由调用方盖）。
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -108,8 +119,12 @@ impl RecorderCore {
                 }
                 if !self.assistant.is_empty() {
                     let mut text = std::mem::take(&mut self.assistant);
-                    if text.trim() == CLEAR_ACK {
-                        // /clear 回执丢弃；丢帧标注一并作废
+                    // 纯框架回执不落档：/clear 的确认语、以及「一个字都没流出、
+                    // 只有取消标记」的那种空回合（ADR-0031，理由见 CANCEL_ACK 注释）
+                    let pure_ack = text.trim() == CLEAR_ACK
+                        || text.replace(CANCEL_ACK, "").trim().is_empty();
+                    if pure_ack {
+                        // 丢帧标注随之作废（没有正文可标注）
                     } else {
                         if self.incomplete {
                             text.push_str("（事件流丢帧，档案不完整）");
@@ -199,8 +214,60 @@ mod tests {
         assert_eq!(v["is_error"], true);
     }
 
+    // ── 取消回合（ADR-0031 / `07` C19）────────────────────────────────
+    // 框架在两处检查点收口：step 边界（下一批工具不跑）与流式中途中断（已流出的
+    // 正文保留），两条路径都会把一句固定标记推到流尾再发 turn_complete。
+
+    #[test]
+    fn cancelled_turn_keeps_partial_text_with_marker() {
+        // 半截正文 + 取消标记：整段留档——抹掉标记就等于把没说完的话伪装成说完了
+        let mut c = RecorderCore::new();
+        c.on_event(&TextDelta { text: "茅台的技术面看，MA5 上穿".into() });
+        c.on_event(&TextDelta { text: "\n\n[⏹ 已取消本回合，未继续调用工具]\n".into() });
+        let rows = c.on_event(&TurnComplete);
+        assert_eq!(rows.len(), 1);
+        let RowSpec::Assistant { text } = &rows[0] else { panic!("应为 assistant 行") };
+        assert!(text.starts_with("茅台的技术面看"), "已流出的正文一字不丢：{text}");
+        assert!(text.contains("已取消本回合"), "被打断的事实必须留在档案里：{text}");
+    }
+
+    #[test]
+    fn cancelled_turn_with_no_output_archives_no_assistant_row() {
+        // 一个字都没流出就被取消：那句框架回执不是模型说过的话，落 assistant 行会在
+        // 复活时回灌成「assistant 说过自己被取消」。本轮的痕迹由 tool 兜底行表达。
+        let mut c = RecorderCore::new();
+        c.on_event(&ToolCall {
+            tool_call_id: "t1".into(),
+            name: "calc_advice".into(),
+            arguments: r#"{"codes":["600519"]}"#.into(),
+        });
+        c.on_event(&TextDelta { text: "\n\n[⏹ 已取消本回合，未继续调用工具]\n".into() });
+        let rows = c.on_event(&TurnComplete);
+        assert_eq!(rows.len(), 1, "只该有一条 tool 兜底行：{rows:?}");
+        assert!(matches!(&rows[0], RowSpec::Tool { .. }));
+        assert!(
+            !rows.iter().any(|r| matches!(r, RowSpec::Assistant { .. })),
+            "纯标记不得落 assistant 行"
+        );
+    }
+
+    #[test]
+    fn cancel_marker_does_not_swallow_clear_ack_rule() {
+        // 两条特判互不影响：/clear 的纯回执仍然整行丢弃
+        let mut c = RecorderCore::new();
+        c.on_event(&TextDelta { text: "[Conversation history cleared]".into() });
+        assert!(c.on_event(&TurnComplete).is_empty());
+        // 正文里恰好引用了标记字样（比如主人在问这行是什么）：不是空轮，照落
+        let mut c2 = RecorderCore::new();
+        c2.on_event(&TextDelta { text: "那行提示写的是「[⏹ 已取消本回合，未继续调用工具]」".into() });
+        let rows = c2.on_event(&TurnComplete);
+        assert!(matches!(&rows[0], RowSpec::Assistant { .. }), "有正文就该留档：{rows:?}");
+    }
+
     #[test]
     fn lagged_marks_assistant_incomplete() {
+
+
         let mut c = RecorderCore::new();
         c.on_event(&TextDelta { text: "前半".into() });
         c.on_lagged();

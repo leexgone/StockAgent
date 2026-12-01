@@ -17,6 +17,10 @@
 //!   `WebBridge::resolve_confirm` 回填；responder 被 drop 一律按拒绝处理。
 //!   ADR-0014 起确认关闭（config auto_approve=true），本回路保留为将来重开预留
 //!   （重开须先补 docs/07 C13 两洞）。
+//! * 回合取消：`POST /api/chat/cancel` → `AgentBridge::cancel_turn()`（ADR-0031）——
+//!   `Agent::turn_cancel()` 共享句柄**不经消息队列**即停当前回合，另发一条 `Cancel`
+//!   停异步长跑任务。句柄要求「Agent 构造后立即取走」，故本文件的 Agent 构造
+//!   **在 spawn 之外**（这是那段代码不在闭包里的唯一原因）。
 //!
 //! 复活（T3）：启动时从档案取 user/assistant 文本对喂 `Agent::with_history`
 //! （robit 内部 sanitize+truncate，喂全量即可）；空档案退化为 `Agent::new`
@@ -37,7 +41,7 @@ use std::sync::Arc;
 use anyhow::{anyhow, Context};
 use robit_agent::event::new_session_id;
 use robit_agent::storage::{message_to_chat_message, MessageData};
-use robit_agent::{Agent, MediaAttachment};
+use robit_agent::{Agent, MediaAttachment, TurnCancel};
 use robit_ai::{ChatCompletionRequestMessage, RobitConfig};
 use robit_web::{WebBridge, WebEvent};
 use tokio::sync::broadcast;
@@ -73,6 +77,10 @@ pub struct AgentBridge {
     pub tools: Vec<String>,
     /// 已加载的 Skill 名（启动日志/诊断）
     pub skills: Vec<String>,
+    /// 回合取消句柄（robit 0.9.0 `TurnCancel`，ADR-0031）：Agent 每个回合开始时
+    /// 装填 token 并在 step 边界 / 流式 chunk 两处轮询，宿主随时 `cancel()` 即停——
+    /// **不经 `message_rx`、不排队**，这是 Web「取消」按钮从空操作变成真取消的那条线。
+    pub turn_cancel: TurnCancel,
     _agent: JoinHandle<()>,
     _recorder: JoinHandle<()>,
 }
@@ -81,6 +89,37 @@ impl AgentBridge {
     /// 注入一条纯文本用户消息（调度器复盘 / reset 走这里）： attachments 恒空。
     pub async fn submit_user_text(&self, text: String) -> anyhow::Result<()> {
         self.submit_user_input(text, Vec::new()).await
+    }
+
+    /// **停止当前回合**（ADR-0031 / `07` C19）。做两件事，各管一层，缺一不可：
+    /// 1. `turn_cancel.cancel()` —— 停回合：不再发起下一次 LLM 调用、不再执行尚未
+    ///    开跑的工具批次、已流出的正文保留（robit 在两处检查点上收口）。
+    /// 2. 发 `FrontendMessage::Cancel` —— 停后台异步任务（生图那类 `is_pending` 的
+    ///    长跑工具）。这一层 `TurnCancel` 管不到（它只管回合循环），而 `Cancel` 又
+    ///    **只能**停这一层——robit 文档明写它在 `run_turn` 期间根本不被读取，
+    ///    所以单独发它就是 0.9.0 之前那个假按钮。两条一起发 = 按钮语义完整。
+    ///
+    /// 返回 `true` = 确有进行中的回合被停；`false` = 当前空闲，什么都没发生。
+    /// 空闲误按不会把会话打死（robit `cancel()` 顺手装填新 token），但**回显必须
+    /// 区分这两件事**——旧实现无脑回 202「已请求取消」，是拿假承诺冒充动作完成。
+    ///
+    /// 如实边界（写进 `02` 与前端回显，不藏）：正在执行的**那一批工具会跑完**才在
+    /// step 边界停下——robit 没有给 bash 接进程级 kill，工具轮询也不读 cancel_token。
+    pub async fn cancel_turn(&self) -> bool {
+        let stopped = self.turn_cancel.cancel();
+        // 异步任务那一路尽力送达即止：Agent 循环已退出时 send 报错，
+        // 此时回合也不可能存在，不影响返回值。
+        if let Err(e) = self
+            .web
+            .send_message(robit_agent::FrontendMessage::Cancel)
+            .await
+        {
+            tracing::debug!("取消消息未送达（Agent 循环可能已退出）：{e:?}");
+        }
+        if stopped {
+            tracing::info!("Web：已请求取消当前回合（在跑的工具批次会先完成）");
+        }
+        stopped
     }
 
     /// 注入用户消息 + 附件（ADR-0015）：**先落档案再进通道**。
@@ -233,42 +272,49 @@ pub fn spawn_agent(
         }
     });
 
-    let agent = tokio::spawn(async move {
-        let agent = if history.is_empty() {
-            Agent::new(
-                core.client,
-                core.tools,
-                core.skills,
-                frontend,
-                context_config.as_ref(),
-                context_window,
-                working_dir,
-                auto_approve,
-                HashMap::new(),
-                memory,
-                None, // custom_prompt（0.2.0/H6）：Web 桥维持 agent.md 查找路径，人格注入另案拍板
-            )
-            .with_retry_settings(retry)
-            .with_max_steps(max_steps)
-        } else {
-            Agent::with_history(
-                core.client,
-                core.tools,
-                core.skills,
-                frontend,
-                context_config.as_ref(),
-                context_window,
-                working_dir,
-                auto_approve,
-                HashMap::new(),
-                new_session_id(),
-                history,
-                memory,
-                None, // custom_prompt（0.2.0/H6）：同上
-            )
-            .with_retry_settings(retry)
-            .with_max_steps(max_steps)
-        };
+    let agent = if history.is_empty() {
+        Agent::new(
+            core.client,
+            core.tools,
+            core.skills,
+            frontend,
+            context_config.as_ref(),
+            context_window,
+            working_dir,
+            auto_approve,
+            HashMap::new(),
+            memory,
+            None, // custom_prompt（0.2.0/H6）：Web 桥维持 agent.md 查找路径，人格注入另案拍板
+        )
+        .with_retry_settings(retry)
+        .with_max_steps(max_steps)
+    } else {
+        Agent::with_history(
+            core.client,
+            core.tools,
+            core.skills,
+            frontend,
+            context_config.as_ref(),
+            context_window,
+            working_dir,
+            auto_approve,
+            HashMap::new(),
+            new_session_id(),
+            history,
+            memory,
+            None, // custom_prompt（0.2.0/H6）：同上
+        )
+        .with_retry_settings(retry)
+        .with_max_steps(max_steps)
+    };
+
+    // 回合取消句柄（ADR-0031 / `07` C19）：**必须在 `agent.run()` 被 move 进任务之前取走**。
+    // 这是本文件把 Agent 构造从 spawn 闭包里挪出来的唯一原因——句柄是 `Arc` 对，
+    // clone 廉价，`/api/chat/cancel` 由此能真的掐断进行中的回合，而不是往
+    // `message_rx` 队尾塞一条永远读不到的 `Cancel`（0.9.0 之前 Web 的「取消」是空操作）。
+    let turn_cancel = agent.turn_cancel();
+
+    let running = tokio::spawn(async move {
         agent.run(message_rx).await;
         tracing::warn!("Agent 运行循环已退出（/api/chat 将返回 503）");
     });
@@ -280,11 +326,12 @@ pub fn spawn_agent(
         client: client_arc,
         registry: tools_arc,
         skills_registry: skills_arc,
+        turn_cancel,
         profile,
         model,
         tools,
         skills,
-        _agent: agent,
+        _agent: running,
         _recorder: recorder,
     })
 }

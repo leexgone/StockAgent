@@ -5,7 +5,7 @@
 //! - `GET  /api/chat/stream`  SSE：Agent 事件流（首帧 connected，之后 text_delta / tool_* / …）
 //! - `POST /api/chat`         发送用户消息 `{ "text": "…" }`
 //! - `POST /api/chat/confirm` 工具确认答复 `{ "tool_call_id": "…", "approved": true }`
-//! - `POST /api/chat/cancel`  取消当前轮次
+//! - `POST /api/chat/cancel`  取消进行中的回合（TurnCancel 句柄，ADR-0031；空闲 409）
 //! - `/api/holdings*` `/api/trades` `/api/account`   持仓录入 API（P4-T1，见 lib holdings_api）
 //! - `/api/market/*`          行情 API（P4-T4，见 lib market_api：status/quote/kline/
 //!                            cb_list/calendar/refresh——sidecar 挂了整体降级不瘫）
@@ -206,13 +206,13 @@ async fn chat_cancel(State(state): State<AppState>) -> Response {
     let Some(agent) = state.agent.clone() else {
         return agent_offline();
     };
-    match agent
-        .web
-        .send_message(robit_agent::FrontendMessage::Cancel)
-        .await
-    {
-        Ok(()) => StatusCode::ACCEPTED.into_response(),
-        Err(_) => agent_offline(),
+    // ADR-0031：真取消走 TurnCancel 句柄（不经 message_rx 排队），并按「有没有回合
+    // 被停」分档回显——0.9.0 之前这里只发 FrontendMessage::Cancel 然后无脑 202，
+    // 那条消息在回合跑完前根本读不到，按钮是假的。
+    if agent.cancel_turn().await {
+        StatusCode::ACCEPTED.into_response()
+    } else {
+        (StatusCode::CONFLICT, "当前没有进行中的回合").into_response()
     }
 }
 
