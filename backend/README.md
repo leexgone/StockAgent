@@ -55,6 +55,9 @@ crate（见下节）。找不到 robit 配置时服务照常起、静态首页�
 事件流经 recorder 状态机归档（thinking 不入档）、启动时 `Agent::with_history`
 复活回灌；`GET /api/chat/history` + `POST /api/chat/reset` 进契约。边界更新：
 Web 通道仍是单会话（多 Web 会话不是本轮义务），IM 通道按 chat_id 独立会话。
+例外一条（ADR-0030）：`/context` 命令**不落档案**——Agent 自己吞掉它、不产 assistant 行，
+落库只会留永久孤行并在复活时被当成主人说的话回灌；判定与 Agent 拦截集合逐字对齐
+（大小写敏感、带附件不跳过；`/stop` 等 Manager 层命令 Web 桥没有拦截、照普通消息落档）。
 
 Web 文件上传（ADR-0015）：`POST /api/chat` 走 multipart/form-data，`chat_upload.rs`
 流式落盘 `working_dir/media/`（与 QQ 同根；消毒文件名 + 防覆盖 `-1/-2` 后缀 +
@@ -109,7 +112,7 @@ robit-wechat -w e:\Github\StockAgent\backend login   # 终端二维码 + 配对�
 
 | 端点 | 说明 |
 |---|---|
-| `GET /api/chat/stream` | SSE 事件流：首帧 `connected`，随后 `text_delta` / `tool_call` / `tool_result` / `confirm_request` / `turn_complete` / `error`（形状见 `agent_bridge.rs` 的 `SseEvent`） |
+| `GET /api/chat/stream` | SSE 事件流：首帧 `connected`，随后 `text_delta` / `thinking_delta` / `tool_call` / `tool_result` / `skill_triggered` / `async_tool_completed` / `context_info`（`/context` 自省报告，ADR-0030：宿主就地渲染且不写会话档案）/ `confirm_request` / `turn_complete` / `error`（形状见 `agent_bridge.rs` 的 `SseEvent`） |
 | `POST /api/chat` | multipart/form-data（`text` 字段可空 + `files` 文件字段多选）→ 202，回复经 SSE 流出；附件落盘 media/ 注入 Agent（ADR-0015），超限 413 |
 | `POST /api/chat/confirm` | `{"tool_call_id":"…","approved":true}` 回填工具确认 |
 | `POST /api/chat/cancel` | 取消当前轮次 |
@@ -423,14 +426,28 @@ max_tool_calls_per_turn`（缺省 30）。同批新能力（公开 API 纯新增
 `/context` 上下文自省（`ContextReport` 全族 + `Agent::context_watcher()` 本地读快照
 主路径 + `AgentEvent`/`WebEvent::ContextInfo` 兜底帧）与**回合取消** `TurnCancel`
 （`Agent::turn_cancel()`；TUI `Ctrl+D` / GUI 停止按钮 / Bot `/stop` 自此真掐断当前回合，
-此前三个前端的"停止"只是往 `message_rx` 队尾塞消息、最长要等整回合跑完）——子木
-**只补两处穷举 match 编译臂，功能面不接**（拍板案见 `docs/07` C18/C19）。另有
+此前三个前端的"停止"只是往 `message_rx` 队尾塞消息、最长要等整回合跑完）——`/context` **已消费**（ADR-0030 / `docs/07` C18 关闭，见下段），回合取消 `TurnCancel` 仍**只补编译臂、功能面不接**（拍板案 `docs/07` C19）。另有
 `robit-chatbot::shutdown` 三来源终止（console event / stdin `0x03`·`0x1c` / SIGTERM，
 第二次请求强退）、出站媒体下载超时（connect 10s / read 90s）、`legacy_truncate`
 轮次口径修复。子木适配面 = 两处穷举 match 补臂（zimu-agent-cli `ContextInfo` 打印
 robit 侧渲染结果 / zimu-server chat_record `ContextInfo` 归不入库组）+ `max_steps`
 接线（装配线 `AgentCore::max_steps()` 一处、构造点三处：Web 桥两处 + CLI 一处；IM 侧
 ChatbotManager `spawn_session_agent` 内部已接线零改动）；rusqlite 维持 0.43 无连带。
+
+**`/context` 上下文自省的消费面（ADR-0030，2026-12-01，`docs/07` C18 关闭）**：三个通道现在都有出口且
+语义一致。**IM（微信/QQ）零改动白送**——robit-chatbot `manager.rs:438-441` 把 `/context [summary|detail|json]`
+拦在「Manager 本地读 `ContextWatcher` 快照」主路径上（0ms、不等回合、Agent 正忙照样答、**不写对话档案**）。
+**Web** 走命令回执：Agent `run()` 拦下命令（不触达 LLM、`rounds` 不动）→ `AgentEvent::ContextInfo` →
+robit-web additive 帧 → 本服务 SSE **原样转发**（帧清单见 `openapi.rs`，已补 `context_info`）→ 前端
+`ChatPanel` 渲染「上下文快照」卡。两处宿主侧改造：① `agent_bridge::submit_user_input` 对纯 `/context`
+命令**跳过档案写入**（判定逐字对齐 robit `parse_context_command`：先 `trim`、整串或带参前缀、**大小写敏感**；
+带附件不跳过——文件已落盘不能没记录；`/stop` `/cancel` `/help` 等 **Manager 层**命令 Web 桥没有 Manager，
+会原样进模型，故一律照普通消息落档），修掉「命令留永久孤行 + 复活时被当成主人说的话回灌」；
+② 报告是**给主人的 UI 事实**，一个 token 也不进模型，与 ADR-0025「模型可见面零服务信息」不冲突。
+不做半边：常驻占用指示器（要 `Agent::context_watcher()` 句柄得把 `Agent` 构造挪出 `tokio::spawn`，
+与 C19 Web 半边同一处结构改动；且 `WebFrontend` 的 broadcast `Sender` 私有、宿主塞不进自定义帧，
+投递面只剩新增 REST 端点）；`zimu-agent-cli` 侧仍打印 robit `render()` 结果（0.9.0 到货时已接）。
+
 上一版 0.8.0（计划任务 M2/M3（GUI/Web 接线 +
 GUI 管理面板，TUI 取消）+ LLM 请求挂起修复，2026-11-25 发版）：传输层 reqwest
 超时（connect 10s / read 90s / pool_idle 15s / keepalive 30s）+ 调用层首包 60s、

@@ -69,3 +69,4 @@ B …
 | [0027](./0027-bj-full-support.md) | 北交所完整支持：表重建迁移放宽 `mkt` 取值域，入账 / 自选 / 预警全打通 | 接受 |
 | [0028](./0028-dashboard-band-layout.md) | 仪表盘布局收口：三段等高带 + 行预算封顶（冻结后首次与原型版面分叉） | 接受 |
 | [0029](./0029-advice-batch-per-call.md) | 建议链批量化：`calc_advice` / `finalize_advice` 一次调用多标的，全持仓 2 轮（C20 关闭） | 接受 |
+| [0030](./0030-consume-context-inspection.md) | 消费 `/context` 上下文自省：IM 白送走查 + Web 命令回执卡 + 命令不落档（C18 关闭） | 接受 |
