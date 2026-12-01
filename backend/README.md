@@ -150,8 +150,8 @@ server（SSE 会话）与 CLI（调试 REPL）共用的公共 crate——P2 期 
 | `get_holdings` | 只读 | 组合全景（store.portfolio → recalc）；ADR-0024 起返回不携带纪律块 |
 | `simulate_trade` | 只读 | 试算（费用/摊薄/整手/涨跌停拦截，03 §1–§4），不落库 |
 | `refresh_quotes` | 写行情字段 + 补空串行业 | 与 `POST /api/market/refresh` **同一条链**（`service::refresh_portfolio`，P4-T6 抽取；行业补全 P7-T6/ADR-0016，契约 wire 零变化） |
-| `calc_advice` | 写 advice_history 数字列 | `zimu-domain::advice::score_advice`（03 §10 生产口径）出数 → 数字列直接留档（B9：`generated_at` + `data_version=adv-v1\|k=…\|q=…`；`discipline_refs` 列为 v5 化石列，ADR-0024 起新行恒空）→ 返回 advice_id 与全部数字；**结论纯得分链，纪律零参与**（ADR-0024，取代 ADR-0023 参考线口径）；日线拿不到**拒绝出建议** |
-| `finalize_advice` | 写 advice_history 文案列 | 模型文案只回填 reason/risks（risks 至少一条，03 §10）——**数字不经模型转写**（ADR-0007 结构性保证） |
+| `calc_advice` | 写 advice_history 数字列 | `zimu-domain::advice::score_advice`（03 §10 生产口径）出数 → 数字列直接留档（B9：`generated_at` + `data_version=adv-v1\|k=…\|q=…`；`discipline_refs` 列为 v5 化石列，ADR-0024 起新行恒空）→ 返回 advice_id 与全部数字；**结论纯得分链，纪律零参与**（ADR-0024，取代 ADR-0023 参考线口径）；日线拿不到**拒绝出该条**；**支持批量**（ADR-0029）：`code` 或 `codes[]`≤10，一只一行、各有独立 advice_id，行情合并一次请求 + 日线逐标串行，逐条独立不连坐，同标（裸码/前缀）折叠 |
+| `finalize_advice` | 写 advice_history 文案列 | 模型文案只回填 reason/risks（risks 至少一条，03 §10）——**数字不经模型转写**（ADR-0007 结构性保证）；**支持批量**（ADR-0029）：单条 `advice_id` 或 `items[]`≤10 整批回填（同 id 折叠取最后一条），某条不合规则只拒那一条 |
 | `calc_diagnosis` | 只读 | 诊断报告取数（P7-T10）：equity_snapshots(250) → `bench::align_bench` 基准归一（03 §7）+ `perf` 四窗口（all/20/45/90 尾部截断）+ 最新快照原值 + 最近 5 条建议摘要；基准降级（sidecar 挂/窗口空/对齐失败）`bench.available=false` 不拒绝，净值样本 <2 诚实报错 |
 | `send_file` | IM 出站 | 发本地文件/图片给用户（ADR-0017 D9，robit-chatbot SendFileTool）：平台扩展自守卫——QQ 真实 CDN 上传、微信 SDK send_media；Web/CLI 无平台扩展调用如实报错，无副作用 |
 | `schedule_create` | 写任务库（仅 IM） | 创建提醒/周期任务（ADR-0022，robit 0.7.0 M1）：once/interval/cron 触发器、任务级 IANA 时区；主人明确要求才创建、创建后宣读回执；auto_approve 下直接执行 |
@@ -175,7 +175,7 @@ Markdown 正文；`/触发词` 命中时正文以临时 system message 注入本
 |---|---|---|
 | `post-market-review` 盘后复盘 | `/review` `/复盘` | market_status → refresh_quotes（失败降级库存值）→ get_holdings；四段输出 + 免责（ADR-0024 起纪律体检段改组合结构事实段） |
 | `pre-market-watch` 盘前关注 | `/watch` `/盘前` | market_status → get_holdings → get_quote（涨跌停价只取工具返回）→ 关注点 |
-| `generate-advice` 建议生成 | `/advice` `/建议 <代码>` | refresh_quotes → calc_advice（拿 advice_id + 全部数字）→ 三段式文案（结论/为什么/怎么做 + 失效条件）→ **finalize_advice 归档后才算完成** |
+| `generate-advice` 建议生成 | `/advice` `/建议 <代码>` | refresh_quotes → calc_advice（拿 results[] 每条的 advice_id + 全部数字；**多只一次给 `codes` ≤10**）→ 逐条三段式文案（结论/为什么/怎么做 + 失效条件）→ **finalize_advice 一次整批归档后才算完成**（v1.3.0 新增批量口径段，ADR-0029） |
 | `diagnosis-report` 组合诊断报告（P7-T10） | `/diagnosis` `/诊断` | market_status → calc_diagnosis（净值 KPI 四窗 + 基准对齐降级不拒绝 + 最近建议摘要）→ get_holdings；六段输出 + 免责（ADR-0024 起纪律参考线段改集中度画像事实段）；与 /复盘 分工 = 区间体检 vs 当日归因；Web 诊断屏「生成诊断报告」深链 `/chat?q=/诊断&send=1` 同触发 |
 
 ```powershell
@@ -629,11 +629,11 @@ crates/zimu-server/         主服务：health + 静态托管 + Agent SSE 会话
                             └─ tests/            market_api.rs 8 项集成（口径等价 + 降级）· contract.rs 3 项契约（文档新鲜度 + 实时响应/28 份样例过 schema）· common/ 共享装置（FakeApi/seed）
 crates/zimu-agent/          agent 应用层（P4-T6/T7）：领域工具 + Skill 加载 + 应用服务 + 调度预警引擎（server/CLI 共用）
                             ├─ lib.rs            AgentDeps（store + market + 日历缓存）与 crate 边界说明
-                            ├─ tools/            领域 16 件（mod.rs register_domain_tools；market/portfolio/advice/diagnosis/watchlist 五组，portfolio 含 ADR-0012/0013 写账本五件，diagnosis 为 P7-T10 诊断报告取数，watchlist 为 ADR-0025 自选三件（工具层读-合并-写 + 模型面零服务信息，禁词单源 mod.rs MODEL_SURFACE_BANNED）；ADR-0024 纪律出链后 calc_discipline 退役；robit 标准面经 assembly 内核叠加，ADR-0014）
+                            ├─ tools/            领域 16 件（mod.rs register_domain_tools；market/portfolio/advice/diagnosis/watchlist 五组，portfolio 含 ADR-0012/0013 写账本五件，diagnosis 为 P7-T10 诊断报告取数，watchlist 为 ADR-0025 自选三件（工具层读-合并-写 + 模型面零服务信息，禁词单源 mod.rs MODEL_SURFACE_BANNED），advice 两件支持一次调用多标的（ADR-0029 批量 ≤10、逐条独立不连坐、同标折叠、统一 results[] 信封）；ADR-0024 纪律出链后 calc_discipline 退役；robit 标准面经 assembly 内核叠加，ADR-0014）
                             ├─ service.rs        refresh_portfolio 刷新链（HTTP 与工具同链；P4-T7 增 detailed 变体供调度器复用——多回 quote 原始行，wire 契约不变）+ SkippedRow/RefreshResponse（server 再导出，契约组件名不变）
                             ├─ scheduler.rs      调度与预警引擎（P4-T7 + B13，03 §12 纯编排：tick(now) 时刻注入可测、盘中轮询判定落 alerts（持仓 + 自选无持仓形态）、日级缓存（kline 量窗口/cb_list）、15:05 快照 + /复盘 触发 + push_log）
                             ├─ skills.rs         Skill 播种源解析（ZIMU_SKILLS_DIR → 仓库根 skills/）+ 应用初始化播种进 <wd>/.robit/skills（缺则播种永不覆盖，ADR-0021）+ robit loader 接线
-                            └─ tests/            tools.rs 53 项（黄金向量端到端/留档/降级/Skill 完整性 + 播种五例（ADR-0021：用户自增/永不覆盖/幂等/源缺失/附属文件）/写账本九例/注册面组成 + schedule 注册（ADR-0022）+ calc_diagnosis 四例（P7-T10：四窗对齐 domain 直算/基准降级三形态/样本不足诚实报错/建议摘要）+ 自选十六例（ADR-0025：空态/行序与 held/前缀拆市场/字段合并保 added_at/行情补齐标来源/缺市场拒/行情挂只判依赖条/坏市场与坏代码拒/重叠如实/批量四例（补齐只打一次行情·坏条目不连坐·批内同码折叠·上限与混给拒）/移除批量与去重与缺席指路/软门禁/模型面零服务信息扫描）+ 北交所三例（ADR-0026/0027：get_quote 挂 ±30% 限价带 / calc_advice 前缀直通出结论并留档 / 入自选与批量移除全通））· scheduler.rs 17 项（模拟盘中触发/去重/空转/降级/盘后链幂等/自选无持仓形态/重叠不双判/工具写自选改变判定范围 + **北交所自选按 ±30% 带出跌停预警**，全离线）
+                            └─ tests/            tools.rs 61 项（黄金向量端到端/留档/降级/Skill 完整性 + 播种五例（ADR-0021：用户自增/永不覆盖/幂等/源缺失/附属文件）/写账本九例/注册面组成 + schedule 注册（ADR-0022）+ calc_diagnosis 四例（P7-T10：四窗对齐 domain 直算/基准降级三形态/样本不足诚实报错/建议摘要）+ 自选十六例（ADR-0025：空态/行序与 held/前缀拆市场/字段合并保 added_at/行情补齐标来源/缺市场拒/行情挂只判依赖条/坏市场与坏代码拒/重叠如实/批量四例（补齐只打一次行情·坏条目不连坐·批内同码折叠·上限与混给拒）/移除批量与去重与缺席指路/软门禁/模型面零服务信息扫描）+ 北交所三例（ADR-0026/0027：get_quote 挂 ±30% 限价带 / calc_advice 前缀直通出结论并留档 / 入自选与批量移除全通）+ **建议链批量八例（ADR-0029：单标与批量逐字段对拍 / 行情合并一次请求 + 日线逐标计数 / 日线缺失不连坐 / 同标折叠 / 上限与混给与空元素拒 / 整批失败仍报失败态且 content 是信封 / 批量回填逐条归档与坏条隔离 / 同 advice_id 折叠）**）· scheduler.rs 17 项（模拟盘中触发/去重/空转/降级/盘后链幂等/自选无持仓形态/重叠不双判/工具写自选改变判定范围 + **北交所自选按 ±30% 带出跌停预警**，全离线）
 crates/zimu-agent-cli/      Agent 调试 REPL（P2-T2 起；P4-T6 与 server 同工具面/Skill）
 crates/zimu-domain/         领域纯函数库（P3-T3）：lot/fees/dilution/recalc/discipline/perf/bench（P7-T10 基准对齐）/vol_synth/price_limit/advice（P4-T6 打分）/alert（P4-T7 预警判定）
                             └─ tests/golden.rs     黄金向量 runner（读仓库根 fixtures/golden/，11 组 126 用例）

@@ -346,11 +346,18 @@ ADR-0023 时代的「加仓 + 上限锚取加仓带 target/stop」特例随纪�
 **留档**：`calc_advice` 工具算完即写 `advice_history` 数字列（score/conf/target/stop/
 position/dims + `generated_at` + `data_version`），返回 `advice_id`；模型文案经
 `finalize_advice` 回填 reason/risks——**数字永不经过模型转写**（ADR-0007 的结构性保证）。
+**批量入参不改变留档形态**（ADR-0029，2026-12-01）：`codes[]` / `items[]` 一次最多 10 只，
+仍然**一只一行**留档、各有独立 `advice_id`，同批内同一标的（含裸码与前缀两种写法）折叠为
+一行；批量与单标共用同一段打分与组装代码，数字逐字段相同（对拍用例
+`calc_advice_batch_numbers_identical_to_single_call`）。逐条独立不连坐：某只日线缺失只拒
+那一条，其余照常落档；一条都没成时工具仍报失败态（保住「本工具报错 → 停止并如实转告」的
+技能硬规则触发条件）。
 `advice_history.discipline_refs` 列保留（v5 迁移不回滚，ADR-0024 D4），**自 ADR-0024 起
 新行恒写空数组**，仅供 ADR-0023 期间（v0.1.8）历史留档渲染，不再参与任何计算与展示逻辑。
 `data_version` 约定：`adv-v1|k={日线末bar日期|none}|q={行情as_of|none}`。
 
-**降级**：日线获取失败 → 工具拒绝出建议（报错，不出全中性噪声结论）；实时行情失败但
+**降级**：日线获取失败 → 工具拒绝出该条建议（报错，不出全中性噪声结论；批量下只拒那一条，
+见上段）；实时行情失败但
 日线可用 → price 取末根收盘并记降级；K 线不足 5 根 → 技术票全不参与（t = 50，观察
 如实标注），conf 因可用票 < 3 归 0.5。**空持仓**：`held=false` 全部走「未持仓」列。
 
