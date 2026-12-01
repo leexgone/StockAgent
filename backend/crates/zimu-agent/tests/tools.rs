@@ -58,6 +58,10 @@ struct FakeApi {
     down: AtomicBool,
     /// quote 调用计数（ADR-0025 批量用例断言「补齐只打一次合并请求」）
     quote_calls: AtomicUsize,
+    /// 逐标日线请求计数（ADR-0029 批量用例：N 只 = N 次串行请求，不是 1 次合并）
+    kline_calls: AtomicUsize,
+    /// 这些 symbol 的日线请求必失败（ADR-0029 批量用例：某只日线缺失只拒那一条）
+    kline_fail: Mutex<Vec<String>>,
 }
 
 impl FakeApi {
@@ -75,6 +79,10 @@ impl FakeApi {
     }
     fn set_down(&self, down: bool) {
         self.down.store(down, Ordering::SeqCst);
+    }
+    /// 指定标的的日线取不到（退市/长停/上游拒绝的替身），其余标的照常
+    fn fail_kline_for(&self, symbol: &str) {
+        self.kline_fail.lock().unwrap().push(symbol.to_string());
     }
     fn unavailable<T>(&self, what: &str) -> MarketResult<T> {
         if self.down.load(Ordering::SeqCst) {
@@ -116,11 +124,15 @@ impl MarketApi for FakeApi {
     }
     async fn kline(
         &self,
-        _symbol: &str,
+        symbol: &str,
         _kind: Option<&str>,
         _start: Option<&str>,
         _end: Option<&str>,
     ) -> MarketResult<KlinePayload> {
+        self.kline_calls.fetch_add(1, Ordering::SeqCst);
+        if self.kline_fail.lock().unwrap().iter().any(|s| s == symbol) {
+            return Err(MarketError::Unavailable(format!("{symbol} 日线不可达（测试注入）")));
+        }
         match self.kline.lock().unwrap().clone() {
             Some(p) if !self.down.load(Ordering::SeqCst) => Ok(p),
             _ => self.unavailable("kline"),
@@ -355,10 +367,13 @@ async fn calc_advice_matches_golden_vector_and_archives() {
     let deps = deps_with(store.clone(), fake);
     let tool = CalcAdviceTool { deps };
 
-    let out = exec(&tool, json!({ "code": "600519" })).await;
+    let env = exec(&tool, json!({ "code": "600519" })).await;
+    // ADR-0029 D6：单标形态同样走批量信封（results[] 一条），模型面只有一种读法
+    let out = first_result(&env);
 
     // —— 与 fixtures/golden/advice.json av-bull-add 期望逐位一致（当日 bar 合成后
     //    输入 = 25 根 [120,100×19,104,106,108,110,112]）——
+    assert_eq!(out["ok"], true);
     assert_eq!(out["action"], "加仓");
     assert_eq!(out["action_code"], "add");
     assert_eq!(out["horizon"], "中线 1–3 月");
@@ -433,7 +448,8 @@ async fn calc_advice_over_cap_holds_with_zero_discipline() {
     fake.set_quote(bull_quote());
     let tool = CalcAdviceTool { deps: deps_with(store.clone(), fake) };
 
-    let out = exec(&tool, json!({ "code": "600519" })).await;
+    let env = exec(&tool, json!({ "code": "600519" })).await;
+    let out = first_result(&env);
 
     // 持有维持形态：无目标区间（持有行 target null）、防线 stop 保留
     assert_eq!(out["action"], "持有");
@@ -448,7 +464,7 @@ async fn calc_advice_over_cap_holds_with_zero_discipline() {
     // 纪律键必须缺席（模型可见面零纪律——ADR-0024 D1）
     assert!(out.get("discipline_refs").is_none(), "返回不得带 discipline_refs");
     assert!(out.get("discipline").is_none(), "返回不得带 discipline 块");
-    let note = out["note"].as_str().unwrap();
+    let note = env["note"].as_str().unwrap();
     // ADR-0024 补记：连「不要编造超限/参考线」式禁止话术也是纪律词汇载体——
     // note 里纪律词汇整体清零，反向断言锁死。
     for banned in ["纪律", "超限", "参考线", "ADR", "§"] {
@@ -477,8 +493,8 @@ async fn finalize_fills_text_only_and_requires_risks() {
     let calc = CalcAdviceTool { deps: deps.clone() };
     let fin = FinalizeAdviceTool { deps };
 
-    let out = exec(&calc, json!({ "code": "600519" })).await;
-    let id = out["advice_id"].as_i64().unwrap();
+    let calc_out = exec(&calc, json!({ "code": "600519" })).await;
+    let id = first_result(&calc_out)["advice_id"].as_i64().unwrap();
 
     // risks 空 → 拒绝（03 §10：至少一条）
     let err = exec_err(&fin, json!({ "advice_id": id, "reason": "回踩不破 MA20", "risks": [] })).await;
@@ -496,11 +512,265 @@ async fn finalize_fills_text_only_and_requires_risks() {
         json!({ "advice_id": id, "reason": "回踩不破 MA20，量能配合；收盘跌破止损价 103.04 则结论失效。", "risks": ["放量下跌则资金面判断失效"] }),
     )
     .await;
-    assert_eq!(done["archived"]["reason"].as_str().unwrap().contains("103.04"), true);
+    assert!(
+        first_result(&done)["archived"]["reason"]
+            .as_str()
+            .unwrap()
+            .contains("103.04")
+    );
     let row = zimu_agent::lock(&store).advice(id).unwrap().unwrap();
     assert!((row.score - 73.0).abs() < 1e-9);
     assert_eq!(row.stop, Some(103.04));
     assert_eq!(row.risks, vec!["放量下跌则资金面判断失效".to_string()]);
+}
+
+// ============================================================================
+// ADR-0029 批量面（`07` C20 拍板：两件都支持一次调用多标的，≤10 逐条独立）
+// ============================================================================
+
+/// **不变量②**：批量不是「近似版」——同一标的路径同函数，逐位读出与单标一致
+/// （除各自独立的 advice_id）。批量改的是轮数，不是数字。
+#[tokio::test]
+async fn calc_advice_batch_numbers_identical_to_single_call() {
+    // 信封里与留档行有关的两个键每次调用都不同（自增 id / 分钟级时间戳），比对时剥掉
+    fn comparable(v: &Value) -> Value {
+        let mut o = v.as_object().expect("results 项应是对象").clone();
+        o.remove("advice_id");
+        o.remove("generated_at");
+        Value::Object(o)
+    }
+
+    let one = FakeApi::arc();
+    one.set_kline(bull_kline());
+    one.set_quote(bull_quote());
+    let single = exec(
+        &CalcAdviceTool { deps: deps_with(seeded_store(), one) },
+        json!({ "code": "600519" }),
+    )
+    .await;
+
+    let two = FakeApi::arc();
+    two.set_kline(bull_kline());
+    two.set_quote(bull_quote());
+    let batch = exec(
+        &CalcAdviceTool { deps: deps_with(seeded_store(), two) },
+        json!({ "codes": ["600519"] }),
+    )
+    .await;
+
+    assert_eq!(single["count"], 1);
+    assert_eq!(batch["count"], 1);
+    assert_eq!(
+        comparable(&single["results"][0]),
+        comparable(&batch["results"][0]),
+        "单标与批量必须逐字段相同（同一条打分与组装路径）"
+    );
+}
+
+/// **取数姿态**：多只时实时行情合并成一次请求（ADR-0029 D5），日线逐标串行
+/// （`/kline` 是单标端点，N 只 = N 次）；每只一行留档、各有独立 advice_id
+#[tokio::test]
+async fn calc_advice_batch_merges_quote_and_archives_one_row_each() {
+    let store = seeded_store();
+    let fake = FakeApi::arc();
+    fake.set_kline(bull_kline());
+    let mut q = bull_quote();
+    let mut second = q.quotes[0].clone();
+    second.symbol = "sz000001".into();
+    second.code = "000001".into();
+    second.mkt = "SZ".into();
+    second.name = Some("平安银行".into());
+    q.quotes.push(second);
+    q.count = 2;
+    fake.set_quote(q);
+    let tool = CalcAdviceTool { deps: deps_with(store.clone(), fake.clone()) };
+
+    let out = exec(&tool, json!({ "codes": ["600519", "sz000001"] })).await;
+    assert_eq!(out["count"], 2);
+    assert_eq!(out["advised"], 2);
+    assert_eq!(out["failed"], 0);
+    assert_eq!(fake.quote_calls.load(Ordering::SeqCst), 1, "行情必须合并一次请求");
+    assert_eq!(fake.kline_calls.load(Ordering::SeqCst), 2, "日线逐标请求（无批量端点）");
+
+    let rows = out["results"].as_array().unwrap();
+    let id_a = rows[0]["advice_id"].as_i64().unwrap();
+    let id_b = rows[1]["advice_id"].as_i64().unwrap();
+    assert!(id_a > 0 && id_b > 0 && id_a != id_b, "一只一行、各有独立 id");
+    assert_eq!(rows[0]["code"], "600519");
+    assert_eq!(rows[0]["action"], "加仓", "持仓内的茅台走加仓形态（weight<15）");
+    assert_eq!(rows[1]["code"], "000001");
+    assert_eq!(rows[1]["name"], "平安银行");
+
+    let s = zimu_agent::lock(&store);
+    assert_eq!(s.list_advice(Some("600519"), 5).unwrap().len(), 1);
+    assert_eq!(s.list_advice(Some("000001"), 5).unwrap().len(), 1);
+    assert!(
+        out["note"].as_str().unwrap().contains("items"),
+        "批量成功的 note 要指引一次整批归档：{}",
+        out["note"]
+    );
+}
+
+/// **不变量③**：某只日线取不到只拒那一条，其余照常出数落档（不连坐、不整批失败）
+#[tokio::test]
+async fn calc_advice_batch_isolates_missing_kline() {
+    let store = seeded_store();
+    let fake = FakeApi::arc();
+    fake.set_kline(bull_kline());
+    fake.set_quote(bull_quote());
+    fake.fail_kline_for("sh601318");
+    let tool = CalcAdviceTool { deps: deps_with(store.clone(), fake) };
+
+    let out = exec(&tool, json!({ "codes": ["600519", "sh601318"] })).await;
+    assert_eq!(out["advised"], 1, "成档的那条不受影响");
+    assert_eq!(out["failed"], 1);
+    let rows = out["results"].as_array().unwrap();
+    assert_eq!(rows[0]["ok"], true);
+    assert_eq!(rows[1]["ok"], false);
+    assert_eq!(rows[1]["code"], "601318");
+    assert!(rows[1]["error"].as_str().unwrap().contains("无法生成建议"), "{:?}", rows[1]);
+    assert!(rows[1].get("advice_id").is_none(), "失败的那条不得有留档行");
+    assert_eq!(zimu_agent::lock(&store).list_advice(None, 10).unwrap().len(), 1);
+    assert!(out["note"].as_str().unwrap().contains("别只报成功数"), "{}", out["note"]);
+}
+
+/// **不变量④**：裸码与前缀两种写法是同一标的 → 折叠成一条（否则同批写分身留档行）
+#[tokio::test]
+async fn calc_advice_batch_folds_duplicate_symbol() {
+    let store = seeded_store();
+    let fake = FakeApi::arc();
+    fake.set_kline(bull_kline());
+    fake.set_quote(bull_quote());
+    let tool = CalcAdviceTool { deps: deps_with(store.clone(), fake.clone()) };
+
+    let out = exec(&tool, json!({ "codes": ["600519", "sh600519", "SH600519"] })).await;
+    assert_eq!(out["count"], 1, "三种写法折叠为一条：{out}");
+    assert_eq!(fake.kline_calls.load(Ordering::SeqCst), 1, "折叠后只取一次日线");
+    assert_eq!(zimu_agent::lock(&store).list_advice(Some("600519"), 5).unwrap().len(), 1);
+    assert!(out["note"].as_str().unwrap().contains("折叠"), "{}", out["note"]);
+}
+
+/// 形状闸门：超上限拒绝（并给分批指引）、两种形态混给拒绝、空入参拒绝
+#[tokio::test]
+async fn calc_advice_batch_rejects_over_cap_mixed_and_empty_forms() {
+    let store = seeded_store();
+    let tool = CalcAdviceTool { deps: deps_with(store.clone(), FakeApi::arc()) };
+
+    let many: Vec<String> = (1..=11).map(|i| format!("sh{}", 600000 + i)).collect();
+    let err = exec_err(&tool, json!({ "codes": many })).await;
+    assert!(err.contains("一次最多 10 只"), "{err}");
+    assert!(err.contains("分批"), "超限要给分批出路：{err}");
+
+    let err = exec_err(&tool, json!({ "code": "600519", "codes": ["sz000001"] })).await;
+    assert!(err.contains("二选一"), "{err}");
+
+    let err = exec_err(&tool, json!({ "codes": [] })).await;
+    assert!(err.contains("缺少标的"), "{err}");
+
+    let err = exec_err(&tool, json!({ "codes": ["600519", "  "] })).await;
+    assert!(err.contains("空元素"), "{err}");
+
+    assert!(zimu_agent::lock(&store).list_advice(None, 10).unwrap().is_empty(), "形状问题不落任何行");
+}
+
+/// 整批未成仍是失败态（ADR-0029 D4）：保住技能模板「本工具报错 → 停止并如实转告」
+/// 那条硬规则的触发条件，但 content 仍是信封 JSON，逐条 error 读得到
+#[tokio::test]
+async fn calc_advice_all_failed_keeps_error_signal_with_envelope() {
+    let store = seeded_store();
+    let tool = CalcAdviceTool { deps: deps_with(store.clone(), FakeApi::arc()) };
+    let res = tool
+        .execute(json!({ "codes": ["600000", "sh600001"] }), &test_ctx())
+        .await
+        .unwrap();
+    assert!(res.is_error, "一条都没成 → 必须报失败态");
+    let v: Value = serde_json::from_str(&res.content).expect("content 仍是信封 JSON");
+    assert_eq!(v["advised"], 0);
+    assert_eq!(v["failed"], 2);
+    assert!(v["results"][0]["error"].as_str().unwrap().contains("市场前缀"));
+    assert!(v["note"].as_str().unwrap().contains("不要编数字"), "{}", v["note"]);
+}
+
+/// 批量回填：逐条归档，某条 risks 为空只拒那一条（红线不变：每条 risks 至少一条）
+#[tokio::test]
+async fn finalize_advice_batch_archives_each_and_isolates_bad_items() {
+    let store = seeded_store();
+    let fake = FakeApi::arc();
+    fake.set_kline(bull_kline());
+    fake.set_quote(bull_quote());
+    let calc = CalcAdviceTool { deps: deps_with(store.clone(), fake.clone()) };
+    let fin = FinalizeAdviceTool { deps: deps_with(store.clone(), fake) };
+
+    let out = exec(&calc, json!({ "codes": ["600519", "sz000001"] })).await;
+    let rows = out["results"].as_array().unwrap();
+    let id_ok = rows[0]["advice_id"].as_i64().unwrap();
+    let id_bad = rows[1]["advice_id"].as_i64().unwrap();
+
+    let done = exec(
+        &fin,
+        json!({ "items": [
+            { "advice_id": id_ok, "reason": "回踩不破 MA20，量能配合；收盘跌破止损价 103.04 则结论失效。",
+              "risks": ["放量下跌则资金面判断失效"] },
+            { "advice_id": id_bad, "reason": "看起来不错", "risks": [] },
+            { "advice_id": 999999, "reason": "不存在的行", "risks": ["x"] },
+        ] }),
+    )
+    .await;
+    assert_eq!(done["count"], 3);
+    assert_eq!(done["archived"], 1);
+    assert_eq!(done["failed"], 2);
+    let results = done["results"].as_array().unwrap();
+    assert_eq!(results[0]["ok"], true);
+    assert!(results[0]["archived"]["reason"].as_str().unwrap().contains("103.04"));
+    assert!(results[1]["error"].as_str().unwrap().contains("至少一条"), "{:?}", results[1]);
+    assert!(results[2]["error"].as_str().unwrap().contains("不存在"), "{:?}", results[2]);
+    assert!(done["note"].as_str().unwrap().contains("别只报成功数"), "{}", done["note"]);
+
+    let s = zimu_agent::lock(&store);
+    let row = s.advice(id_ok).unwrap().unwrap();
+    assert!(!row.reason.is_empty(), "成的那条文案进库");
+    assert!((row.score - 73.0).abs() < 1e-9, "数字列不受文案侧影响");
+    let bad = s.advice(id_bad).unwrap().unwrap();
+    assert_eq!(bad.reason, "", "被拒的那条文案没落库");
+    assert!(bad.risks.is_empty());
+}
+
+/// 回填的形状闸门与同 id 折叠：混给拒绝、同 advice_id 重复给只保留最后一条
+#[tokio::test]
+async fn finalize_advice_batch_rejects_mixed_and_folds_same_id() {
+    let store = seeded_store();
+    let fake = FakeApi::arc();
+    fake.set_kline(bull_kline());
+    fake.set_quote(bull_quote());
+    let calc = CalcAdviceTool { deps: deps_with(store.clone(), fake.clone()) };
+    let fin = FinalizeAdviceTool { deps: deps_with(store.clone(), fake) };
+    let id = exec(&calc, json!({ "code": "600519" })).await["results"][0]["advice_id"]
+        .as_i64()
+        .unwrap();
+
+    let err = exec_err(
+        &fin,
+        json!({ "advice_id": id, "reason": "x", "risks": ["y"],
+                "items": [{ "advice_id": id, "reason": "z", "risks": ["w"] }] }),
+    )
+    .await;
+    assert!(err.contains("二选一"), "{err}");
+
+    let err = exec_err(&fin, json!({ "reason": "没有 id", "risks": ["有"] })).await;
+    assert!(err.contains("advice_id 缺失"), "{err}");
+
+    let out = exec(
+        &fin,
+        json!({ "items": [
+            { "advice_id": id, "reason": "第一版文案", "risks": ["旧"] },
+            { "advice_id": id, "reason": "第二版文案", "risks": ["新"] },
+        ] }),
+    )
+    .await;
+    assert_eq!(out["count"], 1, "同 advice_id 折叠为一条：{out}");
+    let row = zimu_agent::lock(&store).advice(id).unwrap().unwrap();
+    assert_eq!(row.reason, "第二版文案", "后给覆盖先给");
+    assert!(out["note"].as_str().unwrap().contains("折叠"), "{}", out["note"]);
 }
 
 // ============================================================================
@@ -1987,6 +2257,7 @@ async fn calc_advice_accepts_bj_prefixed_code() {
     let tool = CalcAdviceTool { deps: deps_with(store.clone(), fake) };
 
     let out = exec(&tool, json!({ "code": "bj920953" })).await;
+    let out = first_result(&out);
     assert_eq!(out["code"], "920953");
     assert_eq!(out["kline"]["bars"], 25, "当日 bar 合成（24 根日线 + 实时行）");
     assert!(out["advice_id"].as_i64().unwrap() > 0);
