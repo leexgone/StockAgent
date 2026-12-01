@@ -323,6 +323,115 @@ code {
 .suggest button { flex: none; font-size: 12px; padding: 5px 11px; border-radius: 999px; border: 1px dashed var(--border-2); background: transparent; color: var(--muted); transition: color .14s, border-color .14s; }
 .suggest button:hover { color: var(--fg); border-color: var(--accent-line); }
 
+/* ---------- /context 回执卡（ADR-0030，2026-12-01） ----------
+   框架算好的上下文快照（SSE context_info 帧），宿主只投影不产数。
+   条宽与占比一律走状态色（--ok/--warn/--danger）以外的中性灰 --fg-2：
+   卡上的**分级**已经由头行 pill 与数值着色承担，条本身不再表达好坏
+   （涨跌色 --up/--down 更不沾，03 §11 三套语义不混类）。
+   --accent 在本屏已有两处配额（顶栏/交互态），本卡一概不用。 */
+.chat-ctx {
+  display: grid;
+  gap: 8px;
+  padding: 11px 13px;
+  border: 1px solid var(--border-2);
+  border-radius: 10px;
+  background: var(--surface-2);
+}
+
+.chat-ctx-head {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  flex-wrap: wrap;
+  font-size: 12.5px;
+}
+
+.chat-ctx-title { font-weight: 590; color: var(--fg); }
+.chat-ctx-num {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+  color: var(--fg-2);
+}
+.chat-ctx-toggle {
+  margin-left: auto;
+  border: none;
+  background: transparent;
+  color: var(--muted);
+  font-size: 11.5px;
+  cursor: pointer;
+  padding: 0;
+}
+.chat-ctx-toggle:hover { color: var(--fg-2); }
+
+.chat-ctx-rows { display: grid; gap: 6px; }
+
+.chat-ctx-row {
+  display: grid;
+  grid-template-columns: 84px minmax(0, 1fr);
+  gap: 10px;
+  align-items: baseline;
+  font-size: 12.5px;
+}
+.chat-ctx-row > .k { color: var(--muted); }
+.chat-ctx-row > .v {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+  color: var(--fg);
+  word-break: break-word;
+}
+.chat-ctx-row > .v.ok { color: var(--ok); }
+.chat-ctx-row > .v.warn { color: var(--warn); }
+.chat-ctx-row > .v.danger { color: var(--danger); }
+
+/* 条只在有 share 的两行（窗口占用 / 截断阈值）出现，其余行纯文字对齐同宽 */
+.chat-ctx-bar {
+  height: 5px;
+  margin-top: 4px;
+  border-radius: 999px;
+  background: var(--surface);
+  overflow: hidden;
+}
+.chat-ctx-bar > i {
+  display: block;
+  height: 100%;
+  border-radius: 999px;
+  background: var(--fg-2);
+  transition: width .5s cubic-bezier(.2, .7, .3, 1);
+}
+.chat-ctx-bar.ok > i { background: var(--ok); }
+.chat-ctx-bar.warn > i { background: var(--warn); }
+.chat-ctx-bar.danger > i { background: var(--danger); }
+
+.chat-ctx-top { display: grid; gap: 4px; }
+.chat-ctx-top .row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 10px;
+  font-size: 12px;
+  color: var(--fg-2);
+}
+.chat-ctx-top .row .t { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.chat-ctx-top .row .n {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+  flex: none;
+}
+
+.chat-ctx-notes { display: grid; gap: 3px; font-size: 11.5px; color: var(--muted); line-height: 1.5; }
+
+.chat-ctx-json {
+  margin: 0;
+  padding: 8px 10px;
+  max-height: 260px;
+  overflow: auto;
+  border-radius: 8px;
+  background: var(--surface);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  line-height: 1.45;
+  white-space: pre;
+}
+
 @media (max-width: 1100px) {
   .chat-layout { grid-template-columns: minmax(0, 1fr); }
   /* 窄屏单列：一屏放不下全部区块，交还给 .content 滚动区整体滚、

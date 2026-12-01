@@ -3,6 +3,16 @@ import Markdown, { type Components } from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { formatFileSize, MAX_FILE_BYTES, MAX_FILES, type FileMeta } from "../lib/fileAnnotations";
 import type { HistoryMarker } from "../lib/chatHydrate";
+import {
+  contextFootnote,
+  contextHeadline,
+  contextRows,
+  contextTopMessages,
+  contextTone,
+  parseContextMode,
+  type ContextMode,
+  type ContextReport,
+} from "../lib/context";
 
 /**
  * 子木会话面板 —— 真实 Agent SSE 线程（P2-T3 验证链路；P5-T2 起即 chat 屏的
@@ -25,6 +35,12 @@ type SseEvent =
   | { type: "tool_result"; tool_call_id: string; is_error: boolean; content: string }
   | { type: "skill_triggered"; name: string; description: string }
   | { type: "async_tool_completed"; task_id: string; tool_call_id: string; is_error: boolean }
+  /**
+   * `/context` 自省报告（ADR-0030，robit 0.9.0 additive 帧）：Agent 拦下命令、
+   * 不触达模型、本地读快照回一帧。`report` 是框架 ContextReport 的原样 JSON，
+   * 投影与口径见 `lib/context.ts`。
+   */
+  | { type: "context_info"; mode: string; report: ContextReport }
   | { type: "confirm_request"; tool_call_id: string; name: string; arguments: string }
   | { type: "turn_complete" }
   | { type: "error"; message: string };
@@ -40,6 +56,8 @@ type Entry =
   /** 思考段（R7）：closed=false 流式展开中，true=已折叠（头行可点开回看）；不持久化 */
   | { kind: "thinking"; text: string; closed: boolean; key?: string }
   | { kind: "tool"; id: string; name: string; args: string; result?: { ok: boolean; content: string }; key?: string }
+  /** /context 回执（ADR-0030）：报告帧不入会话档案，条目同样只存在于本次在线会话 */
+  | { kind: "context"; report: ContextReport; mode: ContextMode; key?: string }
   | { kind: "notice"; level: "info" | "error"; text: string; key?: string };
 
 /** 对外暴露条目形态（chatHydrate 的映射目标；导出类型不导出组件内部逻辑） */
@@ -549,9 +567,75 @@ export default function ChatPanel({ agentOnline, prefill, clearNonce, persistKey
 }
 
 // memo：SSE 每个 delta 都会 setEntries 产新数组，但只有末条流式 assistant 的
+
 // entry 引用变化——其余条（尤其历史 assistant 的整棵 react-markdown 树）props
 // 引用相等即跳过重渲染。未 memo 时每 chunk 全表重解析，大历史（~200KB / 30+ 条）
 // 下主线程被 markdown 解析占满 → 页面卡死（2026-11-28 事故复盘）。
+/* ---------- /context 回执卡（ADR-0030） ----------
+   主人（或工程自查）在对话框敲 `/context [summary|detail|json]`，Agent 拦下命令、
+   不触达模型、回一帧 context_info。宿主只投影不产数：token 全部由框架估算，
+   所以口径、`≈` 前缀与「不是账单」的脚注都在 `lib/context.ts` 里钉死（测试同处）。
+   `json` 模式仍先给可读行，原文收进折叠开关——原始 JSON 铺在聊天流里没有信息量。
+   本条不入会话档案（后端 submit_user_input 已跳过该命令的 user 行），刷新后消失
+   是设计如此：报告是**当时的**快照，隔一天再渲染会变成假事实。 */
+function ContextView({ entry }: { entry: Extract<Entry, { kind: "context" }> }) {
+  const [raw, setRaw] = useState(false);
+  const { report, mode } = entry;
+  const tone = contextTone(report);
+  const rows = contextRows(report, mode === "detail" ? "detail" : "summary");
+  const top = mode === "detail" ? contextTopMessages(report) : [];
+  const notes = contextFootnote(report);
+  const badge = tone.level === "normal" ? "宽裕" : tone.level === "notice" ? "偏紧" : "吃紧";
+
+  return (
+    <div className="chat-ctx" data-od-id="chat-ctx-receipt">
+      <div className="chat-ctx-head">
+        <span className="chat-ctx-title">上下文快照</span>
+        {/* 宽裕态不铺绿：pill 只在偏紧/吃紧时上色（好坏轴 03 §11），正常时走中性 plain——
+            一屏处处绿色与处处红色一样没有信息量 */}
+        <span className={`pill ${tone.tone === "ok" ? "plain" : tone.tone}`}>{badge}</span>
+        <span className="chat-ctx-num">{contextHeadline(report)}</span>
+        {mode === "json" && (
+          <button type="button" className="chat-ctx-toggle" onClick={() => setRaw((v) => !v)}>
+            {raw ? "收起原文" : "看原文"}
+          </button>
+        )}
+      </div>
+      <div className="chat-ctx-rows">
+        {rows.map((r) => (
+          <div className="chat-ctx-row" key={r.label}>
+            <span className="k">{r.label}</span>
+            <span>
+              <span className={r.tone ? `v ${r.tone}` : "v"}>{r.value}</span>
+              {r.share != null && (
+                <span className={r.tone ? `chat-ctx-bar ${r.tone}` : "chat-ctx-bar"}>
+                  <i style={{ width: `${Math.min(Math.round(r.share * 100), 100)}%` }} />
+                </span>
+              )}
+            </span>
+          </div>
+        ))}
+      </div>
+      {top.length > 0 && (
+        <div className="chat-ctx-top">
+          {top.map((t, i) => (
+            <div className="row" key={`${t.label}-${i}`}>
+              <span className="t" title={t.label}>{t.label}</span>
+              <span className="n">{t.value}</span>
+            </div>
+          ))}
+        </div>
+      )}
+      <div className="chat-ctx-notes">
+        {notes.map((s, i) => (
+          <p key={i}>{s}</p>
+        ))}
+      </div>
+      {raw && <pre className="chat-ctx-json">{JSON.stringify(report, null, 2)}</pre>}
+    </div>
+  );
+}
+
 const EntryView = memo(function EntryView({ entry }: { entry: Entry }) {
   switch (entry.kind) {
     case "user":
@@ -587,6 +671,8 @@ const EntryView = memo(function EntryView({ entry }: { entry: Entry }) {
       return <ThinkingView text={entry.text} closed={entry.closed} />;
     case "tool":
       return <ToolView entry={entry} />;
+    case "context":
+      return <ContextView entry={entry} />;
     case "notice":
       return (
         <p className={entry.level === "error" ? "chat-notice chat-notice-err" : "chat-notice"}>
@@ -766,6 +852,14 @@ function handleEvent(
       setEntries((prev) => [
         ...prev,
         { kind: "notice", level: "info", text: `[Skill] ${ev.name} — ${ev.description}` },
+      ]);
+      break;
+    case "context_info":
+      // /context 回执（ADR-0030）：命令被 Agent 吞掉、不占模型回合，报告帧只在此
+      // 就地渲染。不写 entries 之外的任何状态，也不入档案（后端已跳过该 user 行）。
+      setEntries((prev) => [
+        ...closeThinking(prev),
+        { kind: "context", report: ev.report ?? {}, mode: parseContextMode(ev.mode) },
       ]);
       break;
     case "async_tool_completed":

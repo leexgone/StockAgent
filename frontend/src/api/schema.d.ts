@@ -1886,7 +1886,7 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
-            /** @description SSE 事件流：首帧 connected（宿主元数据：profile/model/tools），随后为 robit-web WebEvent（text_delta / thinking_delta / tool_call / tool_result / skill_triggered / async_tool_completed / confirm_request / turn_complete / error），wire schema 由 robit-web 定义（v0.2.1，wire 与 v0.1.29 逐字节一致；thinking_delta 为思考型模型的展示性增量帧，无显式结束标记，turn_complete 收口） */
+            /** @description SSE 事件流：首帧 connected（宿主元数据：profile/model/tools），随后为 robit-web WebEvent（text_delta / thinking_delta / tool_call / tool_result / skill_triggered / async_tool_completed / context_info / confirm_request / turn_complete / error），wire schema 由 robit-web 定义（v0.2.1，wire 与 v0.1.29 逐字节一致；thinking_delta 为思考型模型的展示性增量帧，无显式结束标记，turn_complete 收口；context_info 是 `/context` 的只读自省报告帧——Agent 拦下命令不触达模型，宿主就地渲染且不写会话档案，ADR-0030） */
             200: {
                 headers: {
                     [name: string]: unknown;

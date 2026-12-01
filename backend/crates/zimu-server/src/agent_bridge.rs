@@ -95,15 +95,42 @@ impl AgentBridge {
         text: String,
         attachments: Vec<MediaAttachment>,
     ) -> anyhow::Result<()> {
-        let archive_text = annotated_text(&text, &attachments, &self.working_dir);
-        lock(&self.store)
-            .append_chat_message(WEB_SESSION, "user", &archive_text, None, &ts_now())
-            .context("会话档案写入失败，消息未注入")?;
+        // `/context` 是 Agent 自己吞掉的只读自省命令（robit agent.rs 拦截分支：不入
+        // history、不触达 LLM、只回一帧 ContextInfo）。它既不会产出任何 assistant 行，
+        // 报告帧按 ADR-0011 也不入库——照旧「先落库再注入」就会留下一条永久孤行，
+        // 并在下次复活时被当成主人说过的话回灌进模型。故此处跳过档案（ADR-0030 D2，
+        // 与 robit-chatbot Manager 的 /context 不落库同语义）。
+        // 带附件时不跳过：附件已经真的落盘了，档案里没记录比孤行更糟。
+        let archive = attachments.is_empty() && !swallowed_by_agent(&text);
+        if archive {
+            let archive_text = annotated_text(&text, &attachments, &self.working_dir);
+            lock(&self.store)
+                .append_chat_message(WEB_SESSION, "user", &archive_text, None, &ts_now())
+                .context("会话档案写入失败，消息未注入")?;
+        }
         self.web
             .send_message(robit_agent::FrontendMessage::UserInput { text, attachments })
             .await
             .map_err(|_| anyhow!("Agent 已退出，消息未注入"))
     }
+}
+
+/// **Agent 会吞掉、不转成模型回合**的斜杠命令判定。
+///
+/// 语义逐字照 robit-agent 0.9.0 `agent.rs` 的 `parse_context_command`（先 `trim()`，
+/// 整串等于 `/context` 或以 `/context ` 开头——带空格分隔符，故 `/contextxyz`、
+/// `/context-thing` 不算命令，会作为普通消息进模型）。大小写也照它：Agent 是**大小写
+/// 敏感**的（`/CONTEXT` 会被当成普通消息发给模型），这里的过滤器必须与拦截集合**精确
+/// 一致**——多筛会让模型答了而档案没记，少筛才会留孤行。
+///
+/// 只列 Agent 层吞掉的两类里需要档案过滤的那一个：`/clear` 不在名单内，因为它会走
+/// TextDelta 回一行 `[Conversation history cleared]` → recorder 落 assistant 行，
+/// 成对不孤（其「清了 Agent 内存但档案照旧」的分叉另记 `07` C22）。
+/// `/stop` `/cancel` `/new` `/list` `/switch` `/help` `/schedule` 是 **robit-chatbot
+/// Manager 层**命令，Web 桥没有 Manager，这些串会原样进模型——必须照普通消息落档。
+fn swallowed_by_agent(text: &str) -> bool {
+    let t = text.trim();
+    t == "/context" || t.strip_prefix("/context ").is_some()
 }
 
 /// 档案标注版文本（照 robit-chatbot manager.rs:839-856 `annotated_text`）：
@@ -307,4 +334,30 @@ fn load_history(store: &SharedStore) -> anyhow::Result<Vec<ChatCompletionRequest
         }
     }
     Ok(history)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::swallowed_by_agent;
+
+    /// 与 robit-agent `parse_context_command` 逐例对齐（0.9.0 agent.rs:1968 + 其
+    /// `parse_context_command_boundaries` 用例）：过滤器宽一格就吞掉真消息（模型答了
+    /// 而档案没记），窄一格就留孤行——两边都必须钉住。
+    #[test]
+    fn context_filter_matches_agent_parse_semantics() {
+        // 吞掉
+        assert!(swallowed_by_agent("/context"));
+        assert!(swallowed_by_agent("  /context  "));
+        assert!(swallowed_by_agent("/context detail"));
+        assert!(swallowed_by_agent(" /context  json "));
+        // 不吞（Agent 会当普通消息进模型 → 照旧落档）
+        assert!(!swallowed_by_agent("/contextxyz"));
+        assert!(!swallowed_by_agent("/context-thing detail"));
+        assert!(!swallowed_by_agent("/CONTEXT"));
+        assert!(!swallowed_by_agent("帮我看 /context 是干什么的"));
+        // 其余斜杠命令是 chatbot Manager 层，Web 桥没有 Manager
+        assert!(!swallowed_by_agent("/stop"));
+        assert!(!swallowed_by_agent("/clear"));
+        assert!(!swallowed_by_agent("/help"));
+    }
 }
