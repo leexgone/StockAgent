@@ -11,15 +11,9 @@ resolution-markers = [
 ]
 
 [manifest]
-overrides = [{ name = "py-mini-racer", marker = "python_full_version < '3'" }]
-
-[[package]]
-name = "akracer"
-version = "0.0.14"
-source = { registry = "https://pypi.org/simple" }
-sdist = { url = "https://files.pythonhosted.org/packages/1e/c6/f38feed5b961d73e1b4cb049fdb45338356e0f5b828b230c00d0e51f3137/akracer-0.0.14.tar.gz", hash = "sha256:e084c14bf6d9a02d5da375e3af1cba3d46f103aa1cf3a2010593b3e95bf1c29a", size = 10047643, upload-time = "2025-09-10T13:47:34.811Z" }
-wheels = [
-    { url = "https://files.pythonhosted.org/packages/53/cb/1041355b14cd4b76ac082e8c676858f6eddb78f0ba37c59284adf36e5103/akracer-0.0.14-py3-none-any.whl", hash = "sha256:629eaccd0e1d18366804b797eb2692ed47bed0028f55b5a5af3cc277d521df04", size = 10076442, upload-time = "2025-09-10T13:47:29.061Z" },
+overrides = [
+    { name = "akracer", marker = "python_full_version < '3'" },
+    { name = "py-mini-racer", marker = "python_full_version < '3'" },
 ]
 
 [[package]]
@@ -27,7 +21,6 @@ name = "akshare"
 version = "1.19.3"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
-    { name = "akracer", marker = "sys_platform == 'linux'" },
     { name = "beautifulsoup4" },
     { name = "curl-cffi" },
     { name = "decorator" },
@@ -1028,7 +1021,6 @@ dependencies = [
     { name = "akshare" },
     { name = "baostock" },
     { name = "fastapi" },
-    { name = "httpx" },
     { name = "mini-racer" },
     { name = "pandas" },
     { name = "requests" },
@@ -1037,6 +1029,7 @@ dependencies = [
 
 [package.dev-dependencies]
 dev = [
+    { name = "httpx" },
     { name = "pytest" },
 ]
 
@@ -1045,7 +1038,6 @@ requires-dist = [
     { name = "akshare" },
     { name = "baostock", specifier = ">=0.9.4" },
     { name = "fastapi" },
-    { name = "httpx", specifier = ">=0.28.1" },
     { name = "mini-racer", specifier = ">=0.12.4" },
     { name = "pandas" },
     { name = "requests" },
@@ -1053,4 +1045,7 @@ requires-dist = [
 ]
 
 [package.metadata.requires-dev]
-dev = [{ name = "pytest" }]
+dev = [
+    { name = "httpx", specifier = ">=0.28.1" },
+    { name = "pytest" },
+]

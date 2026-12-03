@@ -98,7 +98,7 @@ dashboard 自选 sparkline 同族。降级行为本身正确（错误记入 klin
 
 **要做的话**（约 0.3d）：`03` §2 主板行改「±10%（2026-07-06 起风险警示股与主板其他股票拉齐；此前 ±5%）」→ fixtures 改期望 + 补对照例 → Rust/TS 两侧 → 顺带确认 `st` 入参的填充来源（行情行是否给得出风险警示标记；给不出一律按非 ST 走并如实说明）。同批可把「上市首日 / 退市整理首日不设涨跌幅」在 §2 写成显式豁免段（现在靠 prev 缺失隐式降级）。
 
-### B21 · `zimu-datafetch` 镜像 1.18GB + `/healthz` 自报版本谎报 · 均已修（2026-12-03，剩 361MB 依赖面挂号）
+### B21 · `zimu-datafetch` 镜像 1.18GB → 441MB + `/healthz` 自报版本谎报 · 均已修（2026-12-03）
 
 **现象**：sidecar 镜像报 1.18GB（未压缩层合计 1130MB）——一个五端点、无状态、零落盘的 FastAPI 而已。容器内 `du` 实测文件系统实占只有 846MB——**近一半不是内容，是构建方式的副产物**。
 
@@ -108,9 +108,27 @@ dashboard 自选 sparkline 同族。降级行为本身正确（错误记入 klin
 2. 收尾 `chown -R 1000:1000 /app` 在 overlayfs 上逐文件 copy-up，把整个 venv **原样重写了一层**（+355MB，纯 metadata 操作）。→ final 阶段 `COPY --from=build --chown=1000:1000 /app/.venv`，一次以目标属主写盘。
 3. uv 二进制 **54MB** 只在构建期用，旧形态留在运行时镜像。→ 只 COPY 进 builder。
 
-结果：**1130MB → 453MB（docker 报 1.18GB → 475MB，−60%）**，容器几何与运行语义零变化（仍 `USER zimu` uid 1000、仍无卷零落盘、`EXPOSE`/HEALTHCHECK/CMD 逐字不动）。等价性不止看 `/healthz`：仓库自带 `datafetch/live_smoke.py` 拷进新镜像跑出 **22/23 PASS**，与已发布 `zimu-datafetch:latest`（旧形态）**逐项同结果**——唯一 FAIL「强赎 join + HTML 清洗」两侧同挂（集思录实况/鉴权相关，既存非本批引入）。
+结果：**1130MB → 453MB（docker 报 1.18GB → 475MB，−60%）**，容器几何与运行语义零变化（仍 `USER zimu` uid 1000、仍无卷零落盘、`EXPOSE`/HEALTHCHECK/CMD 逐字不动）；再叠下文的依赖面剔除，**累计到 421MB / docker 报 441MB（−63%）**。等价性不止看 `/healthz`：仓库自带 `datafetch/live_smoke.py` 拷进新镜像跑出 **22/23 PASS**，与已发布 `zimu-datafetch:latest`（旧形态）**逐项同结果**——唯一 FAIL「强赎 join + HTML 清洗」两侧同挂（集思录实况/鉴权相关，既存非本批引入）。
 
-**挂号的剩余部分（361MB venv，动它要先想清楚）**：`py_mini_racer` **113MB** + `curl_cffi` **41MB** 都是 akshare 的代价，且**删不掉**——`app.py:15` 顶层 `import akshare` 实测即加载 `py_mini_racer`（akshare 三十多个模块在模块顶层 import 它，含我们真用的 `stock_zh_a_sina` / `tool/trade_date_hist` 两条链）；而 mini-racer 本身是功能必需（ADR-0018 D10：新浪 K 线解密、集思录强赎、交易日历）。mini-racer 的 wheel 还塞了**全平台二进制**（x86_64 `.so` 71MB + arm 17MB + macOS dylib 15MB + `icudtl.dat` 11MB），单镜像约 86MB 是死重——但按平台拆要自己造包，收益 ~86MB、成本是接管 akshare 依赖树。真要砍只有两条路：① `sources.py` 改按需子模块导入（碰 akshare 内部结构，版本升级即碎）；② 换更轻的行情源实现（与 C3 决策冲突）。两条都不值当前收益，**故本批只修构建浪费，依赖面不动**。
+**依赖面审计（venv 361MB du / 294MB 文件字节 / 44 包）**：第一拍只修构建浪费、依赖面不动；第二拍板后逐包审计（跑遍五端点 + 三实时通道降级 + baostock 兜底 + 转债 + 行业映射后看 `sys.modules`），据此剔掉两项。审计结论：
+
+1. **必需的大头**：`mini-racer` **85MB**（x86_64 `libmini_racer.so` 71MB + `icudtl.dat` 11MB）+ `curl_cffi` **42MB** + `numpy` **56MB** + `pandas` **43MB** + `lxml` **12MB**——全在真实链上（`stock_zh_a_sina.py:13/184/331` 用 `import py_mini_racer` + `MiniRacer()` 解新浪 K 线，实测 `MiniRacer.__module__ = py_mini_racer._mini_racer`，即 mini-racer 0.14.1 自己的实现；ADR-0018 D10 的换名生效）。mini-racer 的 wheel **是按平台分的**（lock 里 x86_64 / aarch64 / musl / macOS / win 各一条，镜像只落本平台那条），**没有跨平台死重**。
+2. **一处真死重、且是新发现**：`akracer==0.0.14` **32MB**——akshare 声明的**第二个 JS 引擎**，实测**全 venv 无人 import**（`grep -rn 'import akracer\|from akracer'` 零命中，akshare 1.19.3 里 "akracer" 只出现在 `__init__.py` 的更新日志正文）。它往 site-packages 写四个文件：`armlibmini_racer.glibc.so` 17MB + `armlibmini_racer.dylib` 15MB（macOS/ARM 二进制，双架构镜像都用不到）+ `py_mini_racer/py_mini_racer.py` 旧式 shim（无人 import）+ **`py_mini_racer/__init__.py`（与 mini-racer 同名冲突！）**。⚠️ 两个发行版争同一文件，**现在靠 uv 的安装顺序侥幸赢**（字母序 akracer 先装、mini-racer 后覆盖，磁盘上 1273 字节的 `__init__.py` 哈希对得上 mini-racer 的 RECORD，akracer 那份是 205 字节）——顺序一变就静默换引擎。剔除法现成：D10 那条 `[tool.uv] override-dependencies` 加一列 `"akracer; python_version < '3'"` 即可永假剔除。**已于同日第二拍板做掉**（475 → **441MB**，实测 −34MB），验收见下方「依赖面剔除的落地与验证」。
+3. **一处口径错**（本条首版登记的判断，已纠正）：我先前写「mini-racer 的 wheel 塞了全平台二进制、单镜像约 86MB 死重」——那 86MB 里的 arm 17MB + dylib 15MB **其实属于 akracer**，不是 mini-racer。真实死重就是上面第 2 条的 32MB，不是 86MB。
+4. **不建议动的零碎（合计 ~2MB）**：`openpyxl` / `xlrd` / `et_xmlfile`（akshare 的 Excel 类接口，我们十条链都不碰）、`tabulate` / `decorator` / `jsonpath`、pip 版 `tzdata`（基础镜像 apt 已有 `/usr/share/zoneinfo`）。技术上同样能用 override 剔，但那是把 akshare 的懒加载兼容面从「包声明保证」改成「我们自己保证」，为 2MB 不值。
+5. **`httpx` + `httpcore` 0.6MB 属声明错位 → 已归位**：`pyproject.toml` 原先把它列在 `[project].dependencies`，可**生产代码零 import**（全包 grep 命中 0）——唯一用处是 `fastapi.testclient`（测试）。现挪进 `[dependency-groups] dev`，运行时清单与「生产用什么」对齐（体积不是重点）。**代价一条如实记下**：`live_smoke.py` 用 TestClient，**在生产容器里跑不动了**（容器无 httpx）——它的正当运行环境本来就是宿主 `uv run`（dev 组在），docs/08 §8 第 6 步指的也是那个；容器内验证改走 `MarketService` 直调（本批即这么验的）。
+6. **审计的假阴性**（别照着删）：`uvicorn` / `h11` / `pycparser` 在探针里显示 IDLE，只因这次用 TestClient 在进程内跑；`CMD` 就是 `/app/.venv/bin/uvicorn`。
+7. **dev 组确实进不来**：lock 51 条 / 镜像装 44 个，差的 7 条 = `pytest` `pluggy` `iniconfig` `packaging` `pygments` `colorama`（dev 组）+ 项目自身（无 `[build-system]`，uv 按 virtual 工程不装）。`--no-dev` 有效。
+
+**依赖面剔除的落地与验证（同日第二拍板）**：`pyproject.toml` 两处改动——`override-dependencies` 加 `"akracer; python_version < '3'"`（永假 marker，与 D10 剔 py-mini-racer 同机制）、`httpx` 从 `[project].dependencies` 移入 `[dependency-groups].dev`。`uv lock` 输出 `Resolved 50 packages / Removed akracer v0.0.14`（akshare 对 akracer 的依赖带 `sys_platform == 'linux'` marker，故 linux 腿此前一直在装它）。
+
+- **体积**：453 → **421MB** 未压缩（docker 报 475 → **441MB**）；venv 层 355 → 321MB、`/app/.venv` du 361 → 329MB。**全链累计 1.18GB → 441MB（−63%）**。
+- **撞车确实消除**：镜像内 `py_mini_racer/` 只剩 mini-racer 自己的 14 个文件（`libmini_racer.so` + `icudtl.dat` + `_*.py`），无 `armlibmini_racer.*`、无 legacy `py_mini_racer.py`；宿主 Windows venv 同理只剩 `mini_racer.dll`。
+- **功能等价（对照 = 已发布 `zimu-datafetch:latest` 同机并跑）**：`MiniRacer().eval("1+2")==3` 且 `MiniRacer.__module__ == py_mini_racer._mini_racer`；新浪股票/ETF/指数日线、交易日历、baostock 双兜底、实时三通道降级、全挂 → `DfError 502 UPSTREAM_ALL_FAILED` 全过；转债链九只标的逐个对拍**两侧逐字一致**（`count=324`、`spot=sina_cb_spot`、`redeem=jsl_cb_redeem`；`sh110072/sh113050/sh110073/sh113044` 与 `sz128019` 双方都是 0 根——**是标的本身已退市/到期的数据现实，不是剔除引入的洞**，`sz123456` 双方都是 502 契约）。
+- **门禁**：宿主 `uv run pytest -q` **49 passed**（dev 组的 httpx 供 TestClient，CI `uv sync --frozen` 默认含 dev，不受影响）；镜像重建后容器 `status: healthy`、`/healthz` 报 `version=0.1.14 akshare=1.19.3`。
+- **回归防线**：若将来某版 akshare 真开始 import akracer，`uv lock` 后新浪链会在 live 冒烟里直接报错（`sources.py` 的 `sina_stock_daily` / `sina_calendar` 是最早触达处），且 `07` B21 与 pyproject 注释都写明了回退 = 删掉那一列 override。
+
+要再往下砍只剩两条硬路：① `sources.py` 改按需子模块导入（碰 akshare 内部结构，版本升级即碎）；② 换更轻的行情源实现（与 C3 决策冲突）。两条都不值当前收益，**故本批只修构建浪费**。
 
 **顺带发现 → 同批已修（2026-12-03）**：`zimu_datafetch/__init__.py` 的 `__version__` 停在 **"0.1.0"**，而 `pyproject.toml` 已随发版到 0.1.14——发版清单历来只同步三处字段，不含这个字符串，于是 sidecar `/healthz` 自报版本恒为 0.1.0（不骗人，但按它判断镜像新旧会看错）。落地：① 常量改 0.1.14 并就地写明它是**第四处版本字段**；② release.yml version-guard 加第四项比对（漏改即 fail），本地正反两向实测（tag=0.1.14 四字段全中 rc=0；tag=0.1.99 rc=1 并列出四处）；③ 清单同步到 CLAUDE.md / `08` §8 / ADR-0018 D4 补记。**为何不用 `importlib.metadata` 单源化**（原登记的另一个选项）：本项目 `pyproject.toml` 无 `[build-system]`，uv 按 virtual 工程处理**不安装项目自身**，venv 内没有 dist-info——新镜像内实测 `PackageNotFoundError`；要让它可用来得补打包配置，代价是包里与 `/app/zimu_datafetch` 各一份源码（cwd 优先遮蔽 site-packages），双份真相比一行常量更糟。
 

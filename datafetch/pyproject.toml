@@ -7,7 +7,6 @@ dependencies = [
     "akshare",
     "baostock>=0.9.4",
     "fastapi",
-    "httpx>=0.28.1",
     "uvicorn",
     # spike 里 requests 靠 akshare 传递依赖碰巧可用；正式化后显式声明（直连通道的核心依赖）
     "requests",
@@ -16,16 +15,30 @@ dependencies = [
     # 换名续作 mini-racer（aarch64 manylinux wheel 齐备，import 命名空间仍 py_mini_racer）；
     # 下方 [tool.uv] override 以永假 marker 全平台剔除旧包。
     "mini-racer>=0.12.4",
+    # httpx 不在此列（2026-12-03 `07` B21）：生产代码零 import（全包 grep 命中 0），
+    # 唯一消费者是 fastapi.testclient = 测试面 → 移进 dev 组，运行时清单如实。
 ]
 
 [tool.uv]
 # requires-python >= 3.13 使 python_version < '3' 永假 → py-mini-racer 被全平台剔除，
 # akshare 的 py_mini_racer 导入由上方 mini-racer 续作接管（同命名空间）。
-override-dependencies = ["py-mini-racer; python_version < '3'"]
+#
+# akracer 同法剔除（2026-12-03，`07` B21）：akshare 声明的第二个 JS 引擎，实测
+# 全 site-packages 无人 import（akshare 1.19.3 里 "akracer" 只出现在 __init__ 的
+# 更新日志正文），却往镜像写 32MB 的 ARM/macOS 二进制 + 旧式 shim；且它与 mini-racer
+# **声明同一个 py_mini_racer/__init__.py**——现在 mini-racer 赢只是因为 uv 按字母序
+# 后装它，安装顺序一变就静默换引擎。剔掉 = 省 32MB + 消掉双主。
+# akshare 升版若真开始用 akracer，报错会在 `uv lock` / live_smoke 的新浪链上暴露。
+override-dependencies = [
+    "py-mini-racer; python_version < '3'",
+    "akracer; python_version < '3'",
+]
 
 [dependency-groups]
 dev = [
     "pytest",
+    # fastapi.testclient 的运行前提（TestClient 建立在 httpx 之上），只在测试里用
+    "httpx>=0.28.1",
 ]
 
 [tool.pytest.ini_options]
