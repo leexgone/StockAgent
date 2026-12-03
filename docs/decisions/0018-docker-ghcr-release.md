@@ -69,3 +69,10 @@
 **以后要改回来得动哪里**：换镜像仓库 → release.yml login/metadata 两处 + docs/08；加架构 → 矩阵 arch 列表 + runner 映射；单镜像化 → 新 ADR 取代 D1 + supervisord 层 + compose 收一服务；edge 镜像 → release.yml 加 main push 触发 + tag 策略；bind 卷缺省 → compose volumes 行 + docs 两坑注；智能体依赖清单调整 → server.Dockerfile venv 行 + docs/08 烘焙清单；provenance 开启 → build-push-action 参数 + manifest 合并适配；SIGTERM 原生支持 → backend shutdown_signal 加 unix 臂（届时 STOPSIGNAL 可回缺省）。
 
 **补记（2026-11-29）**：D4 里「首版取 0.1.x 是因为 P6-T4 连续 5 交易日实跑与微信真机冒烟未完」的前提**已到期**——微信真机冒烟 ✅ 2026-11-21（P6-T2），P6-T4 五日实跑 ✅ 2026-11-23→11-27（NAS 容器，无人值守一周同窗），MVP 成立。发布机制本身零变化（tag 驱动 + 三处版本守卫照旧），是否把版本线从 `0.1.x` 升为 `1.0.0` 登记 `07` C16 待拍板——不拍就继续按 `0.1.x` 递增，机制不受影响。
+
+**补记（2026-12-03，随 `07` B21 / `06` P7-T24）**：两处与本 ADR 原条文有关，均为**收紧而非翻案**。
+
+1. **D4 的版本字段由三处增至四处**：`datafetch/zimu_datafetch/__init__.py` 的 `__version__` 历来漏在同步清单外，于是 sidecar `/healthz` 自报版本恒为 0.1.0（真实已到 0.1.14）——部署时按它判断镜像新旧会看错。现列入 release.yml version-guard 第四处比对，漏改即 fail，与 D4 原意（「零机器人回写提交 + 守卫兜住忘改」）一脉。**为何不单源化**：`importlib.metadata.version("zimu-datafetch")` 在本项目不可行——`pyproject.toml` 无 `[build-system]`，uv 按 virtual 工程处理不装项目自身，venv 内无 dist-info（镜像内实测 `PackageNotFoundError`）；改走这条路要补打包配置并让包同时存在于 site-packages 与 `/app/zimu_datafetch`（后者按 cwd 优先遮蔽前者），为省一行常量引入双份真相，不值。
+2. **D1 的 sidecar 镜像改两阶段构建**：运行时语义、容器几何、非 root uid 1000 全部不变，体积 1.18GB → 475MB（−60%）。原形态的浪费与发布决策无关，是构建手法三件事——uv 解包缓存落层（299MB）、收尾 `chown -R` 触发 overlayfs copy-up 重写整个 venv（355MB）、uv 二进制留在运行时镜像（54MB）。D10 的 mini-racer 换名照旧必要（arm64 wheel + 新浪日线/交易日历两条链真在用）。依赖面 361MB 未动，理由与剩余半径记 `07` B21。
+
+**以后要改回来得动哪里**（补）：版本字段回到三处 → release.yml version-guard 第四项 + `__init__.py` 常量注 + CLAUDE.md/`08` §8 同步；sidecar 回到单阶段 → 只需还原 Dockerfile 两节，但会重新背上约 700MB。

@@ -15,21 +15,29 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
-      - name: tag 与三处版本字段一致性（发布前手工同步，ADR-0018 D4）
+      - name: tag 与四处版本字段一致性（发布前手工同步，ADR-0018 D4）
         run: |
           python3 - <<'EOF'
-          import json, os, sys, tomllib
+          import json, os, re, sys, tomllib
           tag = os.environ["GITHUB_REF_NAME"].lstrip("v")
           versions = {
               "backend/Cargo.toml": tomllib.load(open("backend/Cargo.toml", "rb"))["workspace"]["package"]["version"],
               "frontend/package.json": json.load(open("frontend/package.json"))["version"],
               "datafetch/pyproject.toml": tomllib.load(open("datafetch/pyproject.toml", "rb"))["project"]["version"],
+              # 第四处（07 B21）：sidecar 自报版本 = /healthz 的 version 字段真值。
+              # 不能用 importlib.metadata 单源化——项目无 [build-system]，uv 按
+              # virtual 工程处理，venv 内无 dist-info（镜像内实测 PackageNotFoundError）。
+              "datafetch/zimu_datafetch/__init__.py": re.search(
+                  r'^__version__ = "([^"]+)"',
+                  open("datafetch/zimu_datafetch/__init__.py", encoding="utf-8").read(),
+                  re.M,
+              ).group(1),
           }
           bad = {k: v for k, v in versions.items() if v != tag}
           if bad:
-              print(f"::error::版本不一致：tag v{tag} vs {bad}——发布前手工同步三处字段（docs/08 §8）")
+              print(f"::error::版本不一致：tag v{tag} vs {bad}——发布前手工同步四处字段（docs/08 §8）")
               sys.exit(1)
-          print(f"version guard OK: v{tag} == 三处字段")
+          print(f"version guard OK: v{tag} == 四处字段")
           EOF
 
   tests:

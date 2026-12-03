@@ -124,6 +124,7 @@ docker compose pull && docker compose up -d
   ```
 
   QQ 端不受影响（官方 Bot 无 typing API，`supports_typing = false`）。同批 weixin-agent 协议层改为镜像内置（vendored）：**卷内 `wechat-state.json` 格式未变，无需重新扫码**；镜像内登录 CLI 同步升 0.10.0（`deploy/docker/server.Dockerfile`，此前落后 lib 两版）。走查一次即可：微信发一句会触发多步工具的话，看输入状态是否点亮、回复后是否熄灭。
+- **sidecar 镜像瘦身（`07` B21，2026-12-03；随下个 tag 生效）**：`zimu-datafetch` 由单阶段改两阶段构建，体积 **1.18GB → 475MB**（去掉 uv 缓存层、`chown -R` 造成的 venv 重复层、以及运行时用不到的 uv 二进制）。**部署侧无任何动作**：仍非 root（uid 1000）、仍无卷零落盘、端口与健康检查不变、五端点行为逐字一致（本地对拍旧镜像 `/quote` `/kline`（新浪通道）`/calendar` 全部等价）。**另修一处版本谎报**：sidecar `__init__.py` 的 `__version__` 历来不在同步清单内，`/healthz` 自报恒为 0.1.0（真实已 0.1.14）——该字段已列为发版**第四处版本字段**并纳入 release 版本守卫（ADR-0018 D4 补记），下个 tag 起自报即真值。NAS 上 `docker compose pull` 后旧层会自动回收，如需立即腾空间：`docker image prune`。
 - 版本真值：`/api/health` 的 `version` 字段 = 镜像版本（与 git tag 一致）。
 - 回滚：compose `image:` 钉旧版 tag（如 `ghcr.io/leexgone/zimu:v0.1.0`）重新 up。
 
@@ -141,10 +142,10 @@ docker compose pull && docker compose up -d
 
 ## 8. 维护者发布流程
 
-1. **同步三处版本**（手工，ADR-0018 D4）：`backend/Cargo.toml` workspace.package、`frontend/package.json`、`datafetch/pyproject.toml` → 目标版本（如 0.1.0）。
+1. **同步四处版本**（手工，ADR-0018 D4 补记 2026-12-03）：`backend/Cargo.toml` workspace.package、`frontend/package.json`、`datafetch/pyproject.toml`、**`datafetch/zimu_datafetch/__init__.py` 的 `__version__`**（sidecar `/healthz` 自报真值，历来漏改）→ 目标版本（如 0.1.0）。
 2. **连带再生成**（D11）：`cargo test -p zimu-server --lib -- --ignored regenerate_openapi_json` → `cd frontend && npm run gen:api` → 核对 diff；全量门禁复跑（cargo test --workspace / vitest / uv run pytest）。
 3. 提交 `chore(release): vX.Y.Z`，push main，**打 tag `vX.Y.Z` 并 push tag**（触发 release.yml）。
-4. 流水线自动：版本守卫（tag ≠ 三处版本即 fail）→ ci 门禁 → 2 镜像 × 2 架构原生构建 → digest 合并 manifest（vX.Y.Z + latest）→ 容器冒烟（health version==tag、static_ready）→ GitHub Release（安装指引）。
+4. 流水线自动：版本守卫（tag ≠ 四处版本即 fail）→ ci 门禁 → 2 镜像 × 2 架构原生构建 → digest 合并 manifest（vX.Y.Z + latest）→ 容器冒烟（health version==tag、static_ready）→ GitHub Release（安装指引）。
 5. **首发布一次性**：GHCR 两个 package（zimu / zimu-datafetch）默认 private——GitHub → Packages → 各 package → Package settings → Change visibility → Public，并关联仓库。
 6. 干净机器验证：`docker compose pull && up -d` → health/七屏/行情；arm64 设备（或 Docker Desktop Rosetta）拉 arm64 manifest + datafetch `live_smoke.py` 新浪通道。
 
