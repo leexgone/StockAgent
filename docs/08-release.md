@@ -64,15 +64,15 @@ docker compose start zimu
 
 智能体持 bash/write/edit 标准工具面（自动执行，ADR-0014），解析上传的 Excel/CSV 依赖 Python 数据环境——三层支持：
 
-1. **开箱即用（烘焙层）**：镜像内置 `/opt/agent-env` venv（PATH 已含）——`pandas` / `openpyxl`（.xlsx）/ `xlrd`（.xls）/ `charset-normalizer`（CSV GBK 编码探测）。智能体 bash 里 `python3` 直接命中。
+1. **开箱即用（烘焙层）**：镜像内置 `/opt/agent-env` venv（PATH 已含）——`pandas` / `openpyxl`（.xlsx）/ `xlrd`（.xls）/ `charset-normalizer`（CSV GBK 编码探测）。智能体 bash 里 `python3` 直接命中。**烘焙层不含 pip**（自 2026-12-03 起，`07` B22）：装包只有下面第 2 层那一条持久路径，`pip` 命令在镜像里不存在属预期，不是故障。
 2. **自助扩展（持久层）**：需要额外包时，在卷上自建 venv（容器重建不丢）：
    ```bash
    python3 -m venv /data/.venv-agent
    /data/.venv-agent/bin/pip install <package>
    # 之后用 /data/.venv-agent/bin/python 执行
    ```
-   非 root 可行、不受 debian PEP 668 限制；只装可信包（供应链纪律与 ADR-0014 信任模型一致）。
-3. **系统级依赖（重建层）**：apt 包运行时不能装（非 root）——派生镜像叠加：
+   非 root 可行、不受 debian PEP 668 限制；只装可信包（供应链纪律与 ADR-0014 信任模型一致）。新建的 venv 自带 pip（来自系统 `python3-venv`，与烘焙层无关）。
+3. **系统级依赖（重建层）**：apt 包**重建即丢**（v0.1.2 起容器以 root 跑，运行时其实装得上，但下次 `compose up` 就没了）——要固化就派生镜像叠加：
    ```dockerfile
    FROM ghcr.io/leexgone/zimu:latest
    USER root
@@ -137,6 +137,7 @@ docker compose pull && docker compose up -d
 | 行情 503 | datafetch 容器状态 / `docker compose logs datafetch`；server 缺 sidecar 降级不瘫是设计行为 |
 | 微信不应答 | 绑定白名单（助理接入屏待绑定列表）；token 失效看日志探测态（§3） |
 | QQ 不应答 | .env 凭据 + `[zimu.channels] qq=true` + 绑定；凭据闸门拒连看日志 |
+| 智能体 `pip install` 报命令不存在 | **设计如此**（`07` B22）：烘焙层 `/opt/agent-env` 不含 pip——装包走 §4 第 2 层的卷上 venv（`/data/.venv-agent`），持久且容器重建不丢 |
 | 容器反复重启 | `docker compose logs`；卷权限（v0.1.2+ root 运行无需处理；v0.1.0/0.1.1 bind 挂载在 UGOS 上不支持，请升 v0.1.2+） |
 | 优雅关闭验证 | `docker compose stop zimu` 日志应见调度器/通道/SSE 关闭序列（STOPSIGNAL SIGINT，30s 宽限） |
 

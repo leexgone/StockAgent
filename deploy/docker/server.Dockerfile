@@ -64,11 +64,30 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry \
 FROM debian:bookworm-slim AS runtime
 # D12 烘焙层：智能体 bash 的 python3 直接命中 /opt/agent-env（PATH 前置），
 # pandas/openpyxl/xlrd/charset-normalizer = Excel(.xlsx/.xls)/CSV(含 GBK 探测) 开箱即用
+#
+# 烘焙完把 pip/setuptools 从 venv 里**剥掉**（2026-12-03 `07` B22：venv du −24MB、
+# 该 RUN 层 233 → 212MB = −21MB，实测自只含本层的探针镜像构建）：
+# - 安装这一步仍然需要 pip（--without-pip 建出来的 venv 没有 pip，下一行就装不了包），
+#   所以是「装完再删」，且删除必须留在同一条 RUN 内——层只记最终态，同层删是免费的，
+#   另起一层 rm 反而再叠一层（datafetch 那边 chown 的教训，`07` B21）；
+# - 保留 pip 只有坏处：`PATH=/opt/agent-env/bin:$PATH` 使 `pip` 也落在烘焙 venv 上，
+#   智能体一句 `pip install X` 就把包装进**容器重建即丢**的地方，与 D12 的持久层语义
+#   （卷上 /data/.venv-agent）相反——「碰巧可用」本身就是诱导。删掉后 pip 无处可落
+#   （apt 没装 python3-pip，PEP 668 也照样挡着系统目录），想装就只能走卷上那条；
+# - 卷上 venv 不受影响：`python3 -m venv` 的 ensurepip 来自系统 stdlib + python3-venv，
+#   不依赖烘焙 venv 自己的 pip（镜像内实测见 B22）。
 RUN apt-get update && apt-get install -y --no-install-recommends \
       ca-certificates tzdata curl python3 python3-venv \
     && rm -rf /var/lib/apt/lists/* \
     && python3 -m venv /opt/agent-env \
     && /opt/agent-env/bin/pip install --no-cache-dir pandas openpyxl xlrd charset-normalizer \
+    && rm -rf /opt/agent-env/bin/pip* /opt/agent-env/bin/easy_install* \
+    && find /opt/agent-env/lib -maxdepth 3 -type d \
+         \( -name pip -o -name 'pip-*.dist-info' -o -name setuptools \
+            -o -name 'setuptools-*.dist-info' -o -name pkg_resources -o -name _distutils_hack \) \
+         -exec rm -rf {} + \
+    && find /opt/agent-env/lib -maxdepth 3 -name distutils-precedence.pth -delete \
+    && rm -rf /root/.cache/pip \
     && mkdir -p /data /app/defaults
 COPY --from=web /web/dist /app/static
 COPY skills/ /app/skills

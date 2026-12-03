@@ -134,6 +134,23 @@ dashboard 自选 sparkline 同族。降级行为本身正确（错误记入 klin
 
 **运维脚注（新旧镜像同）**：容器 PATH 上的 `python` 是基础镜像解释器，venv 不在 PATH——`HEALTHCHECK` 只用标准库故无碍，但进容器手跑本项目脚本要 `/app/.venv/bin/python` + `PYTHONPATH=/app`（本批 live_smoke 即这么跑）。
 
+### B22 · server 镜像的烘焙 Python 环境：`pip` 已剥出 venv；「依赖未钉版本」仍挂号（2026-12-03）
+
+**背景**：B21 之后顺手审计 `zimu` 镜像，发现**它的最大单层不是 Rust 也不是前端**——现网 `zimu:latest`（amd64，docker 报 368MB）里 `docker history` 那条 apt+venv 的 RUN 独占 **233MB（占整镜像 63%）**，对比 `zimu-server` 二进制 33.4MB、`robit-wechat` CLI 25.6MB、debian 基础层 74.9MB。构成 = apt 层约 43MB（`python3` 3.11.2 + `python3-venv` + curl/tzdata/ca-certs，`/usr/lib/python3.11` 标准库 30MB）+ 烘焙 venv `/opt/agent-env` **190MB**（pandas 85 / numpy 45 + numpy.libs 28 / **pip 16** / **setuptools 7** / **pkg_resources 3** / openpyxl 3 / tzdata 3 / xlrd 1 / 零碎）。
+
+**已修：把 pip 从烘焙 venv 里剥掉（venv du 190 → 166MB = −24MB；该 RUN 层 233 → 212MB = −21MB，整镜像 368 → 约 347MB）**。理由不是体积，是**语义**：
+
+- `PATH=/opt/agent-env/bin:$PATH` 让 `pip` 也跟着前置 → 智能体 bash 里一句 `pip install X` 就把包装进**容器重建即丢**的地方，与 ADR-0018 D12 拍板的持久层（卷上 `/data/.venv-agent`）正相反。「碰巧可用」本身就是诱导，删掉后这条路断了（apt 没装 `python3-pip`，PEP 668 也照样挡系统目录），想装包只能走卷上那条持久路径。
+- **不能直接 `python3 -m venv --without-pip`**：那样下一行 `/opt/agent-env/bin/pip install …` 就没有 pip 可用。配方是「装完再删」，且删除必须留在**同一条 RUN** 内（层只记最终态，同层删免费；另起一层 rm 反而再叠一层——就是 B21 里 chown 的那个教训）。
+- 卷上扩展路径**不受影响**：`python3 -m venv` 的 ensurepip 来自系统 stdlib + `python3-venv`，不依赖烘焙 venv 自己的 pip（A/B 实测：剥完再建 `/data/.venv-agent`，rc=0、新 venv 内 `pip 23.0.1` 照旧在）。
+- **验收 A（同一容器 A/B 对照）**：剥前剥后四件套行为逐字一致——写 xlsx→读回 `(2,4)`、GBK CSV 探测（`cp949`）→读回 `(2,4)`、`xlrd 2.0.2` / `openpyxl 3.1.5` / numpy 可用；`du /opt/agent-env` **190 → 166MB**；剥后 `which pip` 退出码 1、`python3 -m pip` 报 `No module named pip`（此前命中 `/opt/agent-env/bin/pip`）；`python3 -m venv /data/.venv-agent` 仍 rc=0、新 venv 内 `pip 23.0.1` 照旧；site-packages 只剩 4 件 + 传递（charset_normalizer / dateutil / et_xmlfile / numpy(.libs) / openpyxl / pandas / tzdata / xlrd）。
+- **验收 B（另建探针镜像复核）**：用一个只含阶段 3 那条 RUN 的独立 Dockerfile 真构建（本机实跑 36 分钟：apt 6min、PyPI 23–45 kB/s——顺带印证了 `07`/Dockerfile 里「本机容器出境慢」那句）：`docker history` 该层 = **212MB**（现网同层 233MB）；镜像内 `python3 -m pip` 报无此模块、`which python3` 仍指向 `/opt/agent-env/bin/python3`（PATH 前置未被破坏）；四件套 import 与版本逐项对上现网（pandas 3.1.2 / numpy 2.4.6 / openpyxl 3.1.5 / xlrd 2.0.2 / cn 3.5.3）；卷上 venv 建出来 25MB 且带 pip。
+- 顺带一条如实说明：D12 原文写「root 属主、agent **只读**消费」——v0.1.2 起容器以 root 跑（D5 修订），所以那不是技术强制、只是惯例；本批把 pip 剥掉，等于把其中最容易被误用的一条从惯例收紧成事实。
+
+**仍未做、挂号的一半：烘焙层依赖不锁版本**。`pip install --no-cache-dir pandas openpyxl xlrd charset-normalizer` 全是裸名 → 镜像内容随构建日期漂移（现网镜像里 `pandas 3.1.2` / `numpy 2.4.6` / `charset-normalizer 3.5.3`，而 datafetch 锁的是 `pandas 3.1.0` / `numpy 2.5.4`）。sidecar 有 `uv.lock` 兜底，这层什么都没有。要不要锁、怎么锁（钉死版本 / 加 `--constraint` 文件 / 换成 uv 统一）是**口径问题不是手边问题**：D12 当初接受的是「增重 150–250MB 换开箱即用」，没讨论可复现性。要动建议连带把「智能体数据环境是否需要与 sidecar 同一份 pandas 大版本」一起想清楚（两边用途不同，但版本差太远会让「同一份 CSV 两边读法一致」这种口头保证失去依据）。
+
+**以后要改回来得动哪里**：恢复 pip → 删 `server.Dockerfile` 那三条 `rm -rf` / `find` 行（+24MB venv / +21MB 层，重新打开「agent 往重建即丢处装包」的口子）。
+
 ## 待决策
 
 | # | 问题 | 备注 |
