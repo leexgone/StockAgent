@@ -64,7 +64,7 @@ docker compose start zimu
 
 智能体持 bash/write/edit 标准工具面（自动执行，ADR-0014），解析上传的 Excel/CSV 依赖 Python 数据环境——三层支持：
 
-1. **开箱即用（烘焙层）**：镜像内置 `/opt/agent-env` venv（PATH 已含）——`pandas` / `openpyxl`（.xlsx）/ `xlrd`（.xls）/ `charset-normalizer`（CSV GBK 编码探测）。智能体 bash 里 `python3` 直接命中。**烘焙层不含 pip**（自 2026-12-03 起，`07` B22）：装包只有下面第 2 层那一条持久路径，`pip` 命令在镜像里不存在属预期，不是故障。
+1. **开箱即用（烘焙层）**：镜像内置 `/opt/agent-env` venv（PATH 已含）——`pandas` / `openpyxl`（.xlsx）/ `xlrd`（.xls）/ `charset-normalizer`（CSV GBK 编码探测）。智能体 bash 里 `python3` 直接命中。**烘焙层不含 pip**（自 2026-12-03 起，`07` B22）：装包只有下面第 2 层那一条持久路径，`pip` 命令在镜像里不存在属预期，不是故障。该层依赖**不钉版本**（2026-12-03 拍板，`07` B22 关闭挂号半边）：裸名 `pip install` 让镜像内容随构建日期漂移，这是**有意接受**的——四件套只服务智能体读写数据文件，账户数字的口径真值恒在 `zimu-domain` / `src/domain/` 两侧，不经这层；承诺的是行为（import + xlsx/GBK-CSV 往返实测），不是字节级复现。真要复现某个镜像内容，取该 tag 的 GHCR digest 按 digest 拉。
 2. **自助扩展（持久层）**：需要额外包时，在卷上自建 venv（容器重建不丢）：
    ```bash
    python3 -m venv /data/.venv-agent

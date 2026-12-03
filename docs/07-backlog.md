@@ -134,7 +134,7 @@ dashboard 自选 sparkline 同族。降级行为本身正确（错误记入 klin
 
 **运维脚注（新旧镜像同）**：容器 PATH 上的 `python` 是基础镜像解释器，venv 不在 PATH——`HEALTHCHECK` 只用标准库故无碍，但进容器手跑本项目脚本要 `/app/.venv/bin/python` + `PYTHONPATH=/app`（本批 live_smoke 即这么跑）。
 
-### B22 · server 镜像的烘焙 Python 环境：`pip` 已剥出 venv；「依赖未钉版本」仍挂号（2026-12-03）
+### B22 · server 镜像的烘焙 Python 环境：`pip` 已剥出 venv；依赖**拍板不锁版本**（2026-12-03，本条关闭）
 
 **背景**：B21 之后顺手审计 `zimu` 镜像，发现**它的最大单层不是 Rust 也不是前端**——现网 `zimu:latest`（amd64，docker 报 368MB）里 `docker history` 那条 apt+venv 的 RUN 独占 **233MB（占整镜像 63%）**，对比 `zimu-server` 二进制 33.4MB、`robit-wechat` CLI 25.6MB、debian 基础层 74.9MB。构成 = apt 层约 43MB（`python3` 3.11.2 + `python3-venv` + curl/tzdata/ca-certs，`/usr/lib/python3.11` 标准库 30MB）+ 烘焙 venv `/opt/agent-env` **190MB**（pandas 85 / numpy 45 + numpy.libs 28 / **pip 16** / **setuptools 7** / **pkg_resources 3** / openpyxl 3 / tzdata 3 / xlrd 1 / 零碎）。
 
@@ -147,7 +147,12 @@ dashboard 自选 sparkline 同族。降级行为本身正确（错误记入 klin
 - **验收 B（另建探针镜像复核）**：用一个只含阶段 3 那条 RUN 的独立 Dockerfile 真构建（本机实跑 36 分钟：apt 6min、PyPI 23–45 kB/s——顺带印证了 `07`/Dockerfile 里「本机容器出境慢」那句）：`docker history` 该层 = **212MB**（现网同层 233MB）；镜像内 `python3 -m pip` 报无此模块、`which python3` 仍指向 `/opt/agent-env/bin/python3`（PATH 前置未被破坏）；四件套 import 与版本逐项对上现网（pandas 3.1.2 / numpy 2.4.6 / openpyxl 3.1.5 / xlrd 2.0.2 / cn 3.5.3）；卷上 venv 建出来 25MB 且带 pip。
 - 顺带一条如实说明：D12 原文写「root 属主、agent **只读**消费」——v0.1.2 起容器以 root 跑（D5 修订），所以那不是技术强制、只是惯例；本批把 pip 剥掉，等于把其中最容易被误用的一条从惯例收紧成事实。
 
-**仍未做、挂号的一半：烘焙层依赖不锁版本**。`pip install --no-cache-dir pandas openpyxl xlrd charset-normalizer` 全是裸名 → 镜像内容随构建日期漂移（现网镜像里 `pandas 3.1.2` / `numpy 2.4.6` / `charset-normalizer 3.5.3`，而 datafetch 锁的是 `pandas 3.1.0` / `numpy 2.5.4`）。sidecar 有 `uv.lock` 兜底，这层什么都没有。要不要锁、怎么锁（钉死版本 / 加 `--constraint` 文件 / 换成 uv 统一）是**口径问题不是手边问题**：D12 当初接受的是「增重 150–250MB 换开箱即用」，没讨论可复现性。要动建议连带把「智能体数据环境是否需要与 sidecar 同一份 pandas 大版本」一起想清楚（两边用途不同，但版本差太远会让「同一份 CSV 两边读法一致」这种口头保证失去依据）。
+**拍板：不锁版本（2026-12-03，用户「版本不锁了」）——挂号的那半就此关闭，不留待办。** 三条理由与一条代价，如实记下免得将来当成疏漏重开：
+
+- **锁与不锁问的是同一件事**：这层装的四件套只服务智能体读写数据文件（xlsx / .xls / CSV 编码探测），**不参与任何账户口径**——数字真值恒在 `zimu-domain`（Rust）与 `src/domain/`（TS）两侧，`03` 的口径不经这层落地。pandas 3.1.2 与 3.1.0 读同一份 CSV 会不会给出不同结果，不影响账本上一个数字。sidecar 那份 pandas 值得锁，是因为它是**服务依赖**（FastAPI 进程的运行时，且镜像内容审计靠它对拍）；两边性质不同，「同一份 pandas 大版本」这条口头保证本来就不需要，也就不必为它付维护面。
+- **锁的代价不成比例**：钉版本要新增一份 constraint/requirements 文件，并随 `python:3.13-slim-bookworm` 与 PyPI 的更新周期手工维护（base 一升就得重解一遍）；改用 uv 统一则要在这层再拖一个 uv 二进制（正是 B21 刚从 sidecar 镜像剥掉的那 54MB）+ 一份 lock 的同步面。花这些只为「同 tag 重建出同样的 site-packages」。
+- **接受的风险说清楚**：同一个 tag 在不同时间重建，可能拿到不同的 pandas/numpy 版本（amd64 与 arm64 同批构建一般会撞上同一版本，但那是巧合不是保证）；要字节级复现得同时钉依赖版本**和** base image digest。本仓库的选择是**不承诺这层的字节级复现，只承诺行为**——发布产物的真值即该 tag 在 GHCR 上的 digest，需要复现现场就按 digest 拉（`docker pull ghcr.io/leexgone/zimu@sha256:…`）。
+- **重启条件**：出现「某 pandas/numpy 版本实际改变了解析行为并影响智能体产出」的事故，或决定让智能体产出参与任何数字口径时，本条重开。落点在 `deploy/docker/server.Dockerfile` 阶段 3 那条裸名 `pip install` 行（钉版本或加 `--constraint`），届时一并考虑 base digest pin，否则锁了依赖仍漂 base。
 
 **以后要改回来得动哪里**：恢复 pip → 删 `server.Dockerfile` 那三条 `rm -rf` / `find` 行（+24MB venv / +21MB 层，重新打开「agent 往重建即丢处装包」的口子）。
 
