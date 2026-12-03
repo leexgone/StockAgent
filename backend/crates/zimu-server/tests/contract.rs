@@ -216,7 +216,7 @@ async fn live_responses_and_samples_pass_schema() {
             name: "贵州茅台".into(),
             alert_type: "跌破成本".into(),
             level: "down".into(),
-            text: "现价 1437.00 低于成本 1500.39，浮亏 -4.22%".into(),
+            text: "现价 1,437.00 低于成本 1,500.39，浮亏 -4.22%".into(),
         })
         .unwrap();
     let agg = store.portfolio().unwrap().agg;

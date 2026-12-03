@@ -26,6 +26,7 @@ use std::sync::{Arc, Mutex};
 
 use robit_chatbot::{PlatformAdapter, SendResult};
 use zimu_agent::scheduler::{AlertPusher, NewAlertInfo, SummaryPusher};
+use zimu_domain::fmt::{grouped, grouped_signed};
 use zimu_store::EquitySnapshotRow;
 
 use crate::holdings_api::SharedStore;
@@ -172,19 +173,21 @@ pub fn alert_batch_message(alerts: &[NewAlertInfo]) -> (String, String) {
 }
 
 /// 盘后数字摘要文案（数字 = equity_snapshots 落库原值，03 §12 不现编；
-/// 复盘正文留在 Web 会话，这里只推数字摘要）。**前端 wechat 屏预览卡按同款
-/// 行格式渲染（WechatScreen summary 预览），改这里须同步那边**。
+/// 复盘正文留在 Web 会话，这里只推数字摘要）。金额按 §11 带千分位——
+/// 分组在**产出点**做（[`zimu_domain::fmt`]，剥掉分隔符即得落库原值的定形串），
+/// 推送层仍逐字透传；百分比与集中度是比率，不参与分组。
+/// 展示真值在服务端：本函数产出的串就是落 push_log 与送达 IM 的原文。
 pub fn summary_message(snap: &EquitySnapshotRow) -> (String, String) {
     (
         format!(
-            "子木盘后摘要 {}\n总资产 {:.2}\n当日盈亏 {:+.2}（{:+.2}%）\n累计盈亏 {:+.2}（{:+.2}%）\n现金 {:.2} · 仓位 {:.1}% · 集中度 {:.2}",
+            "子木盘后摘要 {}\n总资产 {}\n当日盈亏 {}（{:+.2}%）\n累计盈亏 {}（{:+.2}%）\n现金 {} · 仓位 {:.1}% · 集中度 {:.2}",
             snap.date,
-            snap.total_assets,
-            snap.day_pnl,
+            grouped(snap.total_assets, 2),
+            grouped_signed(snap.day_pnl, 2),
             snap.day_pnl_pct,
-            snap.total_pnl,
+            grouped_signed(snap.total_pnl, 2),
             snap.total_pnl_pct,
-            snap.cash,
+            grouped(snap.cash, 2),
             snap.exposure,
             snap.hhi,
         ),
@@ -441,10 +444,10 @@ mod tests {
         };
         assert!(summary(snap).await);
         let body = wx.sent.lock().unwrap()[1].1.clone();
-        assert!(body.starts_with("子木盘后摘要 2026-11-17\n总资产 290362.30\n"));
-        assert!(body.contains("当日盈亏 +1234.56（+0.43%）"));
-        assert!(body.contains("累计盈亏 -5678.90（-1.92%）"));
-        assert!(body.contains("现金 90362.30 · 仓位 68.9% · 集中度 0.25"));
+        assert!(body.starts_with("子木盘后摘要 2026-11-17\n总资产 290,362.30\n"));
+        assert!(body.contains("当日盈亏 +1,234.56（+0.43%）"));
+        assert!(body.contains("累计盈亏 -5,678.90（-1.92%）"));
+        assert!(body.contains("现金 90,362.30 · 仓位 68.9% · 集中度 0.25"));
 
         // 空 vec = 未接线语义
         assert!(!combine_alert_pushers(vec![])(vec![info]).await);
@@ -502,6 +505,55 @@ mod tests {
              3. 贵州茅台（600519）现价 105.00 低于成本 110.05，浮亏 -4.59%"
         );
         assert_eq!(subject, "预警批次 3 条");
+    }
+
+    /// 摘要千分位钉（§11，产出点分组）：大值分组且带符号位保留，剥掉分隔符即得
+    /// 落库原值的定形串；全小值快照逐字节等于分组前的旧文案（比率/百分比不参与）
+    #[test]
+    fn summary_message_groups_amounts() {
+        let big = EquitySnapshotRow {
+            date: "2026-12-03".into(),
+            ts: "2026-12-03 15:05".into(),
+            total_assets: 1234567.89,
+            total_mv: 1000000.0,
+            cash: 234567.89,
+            day_pnl: 98765.43,
+            day_pnl_pct: 8.76,
+            total_pnl: -1234567.89,
+            total_pnl_pct: -9.87,
+            exposure: 81.0,
+            hhi: 0.31,
+            top3_sector: 55.0,
+        };
+        let (msg, subject) = summary_message(&big);
+        assert_eq!(
+            msg,
+            "子木盘后摘要 2026-12-03\n总资产 1,234,567.89\n当日盈亏 +98,765.43（+8.76%）\n累计盈亏 -1,234,567.89（-9.87%）\n现金 234,567.89 · 仓位 81.0% · 集中度 0.31"
+        );
+        assert_eq!(subject, "盘后摘要 2026-12-03");
+        assert_eq!(
+            msg.replace(',', ""),
+            "子木盘后摘要 2026-12-03\n总资产 1234567.89\n当日盈亏 +98765.43（+8.76%）\n累计盈亏 -1234567.89（-9.87%）\n现金 234567.89 · 仓位 81.0% · 集中度 0.31"
+        );
+
+        let small = EquitySnapshotRow {
+            date: "2026-12-04".into(),
+            ts: String::new(),
+            total_assets: 999.99,
+            total_mv: 500.0,
+            cash: 499.99,
+            day_pnl: 12.3,
+            day_pnl_pct: 2.46,
+            total_pnl: -5.0,
+            total_pnl_pct: -0.5,
+            exposure: 50.0,
+            hhi: 0.5,
+            top3_sector: 0.0,
+        };
+        assert_eq!(
+            summary_message(&small).0,
+            "子木盘后摘要 2026-12-04\n总资产 999.99\n当日盈亏 +12.30（+2.46%）\n累计盈亏 -5.00（-0.50%）\n现金 499.99 · 仓位 50.0% · 集中度 0.50"
+        );
     }
 
     /// ADR-0019 端到端：3 条预警一批 → 每通道恰收 **1 条**合并消息（不是 3 条），

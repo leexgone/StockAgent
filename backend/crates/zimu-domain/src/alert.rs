@@ -9,13 +9,15 @@
 //!   stop/target_hi 取最近一条 `advice_history` 留档、vol_hist 是近 20 根日线
 //!   （不含今日）的量序列。数据缺失 → 对应判定序**不参与**，不伪造。
 //! - `text` 是展示层模板（与 §10 `dims[].t` 同约定）：数字只取输入值，
-//!   价格按 §1 小数位、百分比带符号两位小数；不进 fixture，两边单测只断言
-//!   关键事实存在。
+//!   价格按 §1 小数位、百分比带符号两位小数；金额与数量按 §11 带千分位
+//!   （[`crate::fmt`]，纯排版，剥掉分隔符即得旧输出）；不进 fixture，两边单测
+//!   只断言关键事实存在。
 //! - 输出数组序 = §12 判定序（1 涨停 → 8 临近到期），同标的多条全部产出。
 
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 
+use crate::fmt::grouped;
 use crate::lot::price_decimals;
 use crate::Kind;
 use crate::THRESHOLD_EPS;
@@ -194,11 +196,12 @@ pub fn eval_alerts(inp: &AlertEvalInput) -> AlertEvalOutput {
                         }
                         _ => (L_WARN, "，昨收缺失、方向不可判".to_string()),
                     };
+                    let (vt_s, avg_s) = (grouped(vt, 0), grouped(avg, 0));
                     push(
                         T_VOL_SURGE,
                         level,
                         format!(
-                            "当日累计量 {vt:.0} 为近 20 日均量 {avg:.0} 的 {r:.1} 倍{dir}"
+                            "当日累计量 {vt_s} 为近 20 日均量 {avg_s} 的 {r:.1} 倍{dir}"
                         ),
                     );
                 }
@@ -255,7 +258,8 @@ pub fn eval_alerts(inp: &AlertEvalInput) -> AlertEvalOutput {
 // ============================================================================
 
 fn fmt_price(v: f64, decimals: u32) -> String {
-    format!("{v:.prec$}", prec = decimals as usize)
+    // §11 千分位（1437 → 1,437.00）：纯排版，小数位仍由 {:.prec$} 决定
+    grouped(v, decimals)
 }
 
 // ============================================================================
@@ -405,6 +409,34 @@ mod tests {
         assert!(eval(it.clone()).is_empty());
         it.vol_hist.push(Some(1000.0)); // 第 5 个有效样本 → 参与
         assert_eq!(eval(it), vec![(T_VOL_SURGE.to_string(), L_UP.to_string())]);
+    }
+
+    /// §11 千分位进文案：量能整数位分组（万量级即触发），倍数不参与分组
+    #[test]
+    fn volume_text_is_grouped() {
+        let mut it = base();
+        it.volume_today = Some(1234567.0);
+        it.vol_hist = vec![Some(100000.0); 20];
+        let out = eval_alerts(&AlertEvalInput {
+            today: "2026-10-29".into(),
+            item: it,
+        });
+        assert_eq!(out.alerts.len(), 1);
+        assert_eq!(out.alerts[0].text, "当日累计量 1,234,567 为近 20 日均量 100,000 的 12.3 倍，涨跌幅 +0.00%");
+    }
+
+    /// 价格四位整数位起分组（茅台千元的量级真实存在）：小数位仍按 §1
+    #[test]
+    fn price_text_is_grouped() {
+        let mut it = base();
+        it.price = 1437.0;
+        it.stop = Some(1500.0);
+        let out = eval_alerts(&AlertEvalInput {
+            today: "2026-10-29".into(),
+            item: it,
+        });
+        assert_eq!(out.alerts.len(), 1);
+        assert_eq!(out.alerts[0].text, "现价 1,437.00 已触及最近建议的止损线 1,500.00");
     }
 
     #[test]

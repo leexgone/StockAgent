@@ -22,6 +22,7 @@
 export * from "./common";
 export * from "./lot";
 export * from "./fees";
+export * from "./fmt";
 export * from "./dilution";
 export * from "./recalc";
 export * from "./discipline";

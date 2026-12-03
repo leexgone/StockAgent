@@ -10,10 +10,11 @@
  * - 数据缺失 → 对应序不参与判定，不伪造；price ≤ 0 → 整行跳过；
  * - level 词汇（§11）：up/down 只用于价格方向，warn 要动作类，不产出 flat；
  * - 同日 (code,type) 去重是调度器职责（需要库状态），不在本层；
- * - text 是展示层模板，不进 fixture。
+ * - text 是展示层模板，不进 fixture；金额/价格/量能按 §11 带千分位（`fmt.ts`）。
  */
 
 import { THRESHOLD_EPS, type Kind } from "./common";
+import { groupDigits, grouped } from "./fmt";
 import { priceDecimals } from "./lot";
 
 /** 放量倍数：当日累计量 ≥ 2.0 × 近 20 日均量（03 §12 常量表） */
@@ -82,7 +83,7 @@ export type AlertEvalOutput = {
 };
 
 function fmtPrice(v: number, decimals: number): string {
-  return v.toFixed(decimals);
+  return grouped(v, decimals);
 }
 
 /** 带符号两位小数百分比（Rust `{:+.2}` 同款） */
@@ -165,10 +166,12 @@ export function evalAlerts(inp: AlertEvalInput): AlertEvalOutput {
           level = chg >= -THRESHOLD_EPS ? L_UP : L_DOWN;
           dir = `，涨跌幅 ${signed2(chg)}%`;
         }
+        const vtS = groupDigits(String(Math.round(it.volume_today)));
+        const avgS = groupDigits(String(Math.round(avg)));
         push(
           T_VOL_SURGE,
           level,
-          `当日累计量 ${Math.round(it.volume_today)} 为近 20 日均量 ${Math.round(avg)} 的 ${r.toFixed(1)} 倍${dir}`,
+          `当日累计量 ${vtS} 为近 20 日均量 ${avgS} 的 ${r.toFixed(1)} 倍${dir}`,
         );
       }
     }

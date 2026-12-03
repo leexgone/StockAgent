@@ -19,6 +19,7 @@ pub mod bench;
 pub mod dilution;
 pub mod discipline;
 pub mod fees;
+pub mod fmt;
 pub mod lot;
 pub mod perf;
 pub mod price_limit;
