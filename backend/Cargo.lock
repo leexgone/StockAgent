@@ -534,16 +534,6 @@ checksum = "be95d4a884358a21a199689323c29e9256b4a1b315e22f183d155422041d3a9a"
 
 [[package]]
 name = "core-foundation"
-version = "0.9.4"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "91e195e091a93c46f7102ec7818a2aa394e1e1771c3ab4825963fa03e45afb8f"
-dependencies = [
- "core-foundation-sys",
- "libc",
-]
-
-[[package]]
-name = "core-foundation"
 version = "0.10.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "b2a6cd9ae233e7f62ba4e9353e81a88df7fc8a5987b8d445b4d90c879bd156f6"
@@ -1309,11 +1299,9 @@ dependencies = [
  "percent-encoding",
  "pin-project-lite",
  "socket2",
- "system-configuration",
  "tokio",
  "tower-service",
  "tracing",
- "windows-registry",
 ]
 
 [[package]]
@@ -2392,7 +2380,6 @@ checksum = "16a1cfa75cc186dd73d5818e510e042e40927bccc9c236b061cea97e1eb08029"
 dependencies = [
  "base64 0.23.1",
  "bytes",
- "encoding_rs",
  "futures-channel",
  "futures-core",
  "futures-util",
@@ -2405,7 +2392,6 @@ dependencies = [
  "hyper-util",
  "js-sys",
  "log",
- "mime",
  "mime_guess",
  "percent-encoding",
  "pin-project-lite",
@@ -2446,9 +2432,9 @@ dependencies = [
 
 [[package]]
 name = "robit-agent"
-version = "0.9.0"
+version = "0.10.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "1f13b5a500b650c8ea3223232336769af58973afdcaf6fb4bcb77d8192061349"
+checksum = "925df7aa83cf8c4ecfe39b3d5bfbbd308b7cd59a4e3ac224acea263d9aaffd73"
 dependencies = [
  "anyhow",
  "async-openai",
@@ -2480,9 +2466,9 @@ dependencies = [
 
 [[package]]
 name = "robit-ai"
-version = "0.9.0"
+version = "0.10.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "1f9fa5f6e224f02ea74442d67a6cddf9dbf831583c2e355bb440607c4dbe2740"
+checksum = "120d8b93766ebc6fed21dc238302f17f6a4d375632fccf5bc457b17082117865"
 dependencies = [
  "async-openai",
  "bytes",
@@ -2502,9 +2488,9 @@ dependencies = [
 
 [[package]]
 name = "robit-chatbot"
-version = "0.9.0"
+version = "0.10.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "f3f8423b3adc440bf1098e13e6068c2885f7820e63f3453f8bf27861d35868f5"
+checksum = "92684b60e3e074d9d37be49c4ef83b6cb36e8581025d421dac323092659106fd"
 dependencies = [
  "async-trait",
  "chrono",
@@ -2523,9 +2509,9 @@ dependencies = [
 
 [[package]]
 name = "robit-qq"
-version = "0.9.0"
+version = "0.10.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "de0beaa0adc236ceb7c7f9945c6d268cd98a239ec7df73221b02c439d2ee4443"
+checksum = "ed1adf83412d7ca47fdd1fce37a1d03111fdc6c6def1bef25ec9179320c5475c"
 dependencies = [
  "async-trait",
  "base64 0.23.1",
@@ -2547,9 +2533,9 @@ dependencies = [
 
 [[package]]
 name = "robit-web"
-version = "0.9.0"
+version = "0.10.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "7b014fc7ce66b533b8900dee385b43f0380fe4d9694fe8d36a20358a3a4fee44"
+checksum = "253ee260decdd31a9512ceb77f05bd1bcf1a48a0cddb7b9e23281b889fb8de62"
 dependencies = [
  "async-trait",
  "robit-agent",
@@ -2561,23 +2547,34 @@ dependencies = [
 
 [[package]]
 name = "robit-wechat"
-version = "0.9.0"
+version = "0.10.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "da6e213aaae8887db5f02387d304efc6036380aeda52aacfcb78aafd0bdfd5e9"
+checksum = "d025f4264df4d8c5b791e0befb594e3f31e50d473d6d9b32fb34dc0630c16f22"
 dependencies = [
+ "aes",
  "async-trait",
+ "base64 0.23.1",
+ "cipher",
  "clap",
+ "dashmap",
+ "ecb",
+ "md-5",
  "qrcode",
+ "rand 0.9.5",
+ "reqwest",
  "robit-agent",
  "robit-ai",
  "robit-chatbot",
  "serde",
  "serde_json",
+ "serde_repr",
+ "thiserror",
  "tokio",
  "tokio-util",
  "tracing",
  "tracing-subscriber",
- "weixin-agent",
+ "url",
+ "urlencoding",
 ]
 
 [[package]]
@@ -2668,7 +2665,7 @@ version = "0.7.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "1167586491e2b18b8bfbb293e8180ec17c201c4f076d7cb3070ca964e7598f98"
 dependencies = [
- "core-foundation 0.10.1",
+ "core-foundation",
  "core-foundation-sys",
  "jni",
  "log",
@@ -2754,7 +2751,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "b7f4bc775c73d9a02cde8bf7b2ec4c9d12743edf609006c7facc23998404cd1d"
 dependencies = [
  "bitflags",
- "core-foundation 0.10.1",
+ "core-foundation",
  "core-foundation-sys",
  "libc",
  "security-framework-sys",
@@ -3056,27 +3053,6 @@ dependencies = [
  "proc-macro2",
  "quote",
  "syn 3.0.10",
-]
-
-[[package]]
-name = "system-configuration"
-version = "0.7.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a13f3d0daba03132c0aa9767f98351b3488edc2c100cda2d2ec2b04f3d8d3c8b"
-dependencies = [
- "bitflags",
- "core-foundation 0.9.4",
- "system-configuration-sys",
-]
-
-[[package]]
-name = "system-configuration-sys"
-version = "0.6.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "8e1d1b10ced5ca923a1fcb8d03e96b8d3268065d724548c0211415ff6ac6bac4"
-dependencies = [
- "core-foundation-sys",
- "libc",
 ]
 
 [[package]]
@@ -3728,32 +3704,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "a28ac98ddc8b9274cb41bb4d9d4d5c425b6020c50c46f25559911905610b4a88"
 
 [[package]]
-name = "weixin-agent"
-version = "0.3.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "44ab77d9ab8779492bd067cc42e679ffd27ed1c6d3058aebe0f505b55d43294d"
-dependencies = [
- "aes",
- "async-trait",
- "base64 0.22.1",
- "cipher",
- "dashmap",
- "ecb",
- "md-5",
- "rand 0.9.5",
- "reqwest",
- "serde",
- "serde_json",
- "serde_repr",
- "thiserror",
- "tokio",
- "tokio-util",
- "tracing",
- "url",
- "urlencoding",
-]
-
-[[package]]
 name = "winapi"
 version = "0.3.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3824,17 +3774,6 @@ name = "windows-link"
 version = "0.2.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f0805222e57f7521d6a62e36fa9163bc891acd422f971defe97d64e70d0a4fe5"
-
-[[package]]
-name = "windows-registry"
-version = "0.6.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "02752bf7fbdcce7f2a27a742f798510f3e5ad88dbe84871e5168e2120c3d5720"
-dependencies = [
- "windows-link",
- "windows-result",
- "windows-strings",
-]
 
 [[package]]
 name = "windows-result"

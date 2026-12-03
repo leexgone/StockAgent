@@ -60,6 +60,11 @@ app_secret = "${ZIMU_QQ_APP_SECRET}"
 
 # 微信无配置节：bot_token 由扫码登录落 .robit/wechat-state.json
 # （docker compose run --rm -it --no-deps zimu robit-wechat login，docs/08 §3）。
+# robit 0.10.0 起微信原生「正在输入」缺省开启（ADR-0032：回合进行中点亮、10s 续亮、
+# 回复/取消即灭；独立 sendtyping 端点，不占消息反刷配额）。如需关闭，手工新增本节：
+#   [channels.wechat_bot]
+#   typing = false            # 或 typing_refresh_secs = 0 → 只发一次不刷新
+# 既有卷的本节同样需手工补（播种永不覆盖），详见 docs/08 §6。
 
 # ── 子木自有节：通道启用开关（robit 类型化解析忽略本节，两边读同一文件互不冲突）──
 [zimu.channels]

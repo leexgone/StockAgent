@@ -116,6 +116,14 @@ docker compose pull && docker compose up -d
 - **建议链批量（ADR-0029，`07` C20 关闭；尚未发版，随下个 tag 生效）**：`calc_advice` / `finalize_advice` 支持一次调用多标的（≤10），「把持仓都跑一遍建议」从 2N 轮 LLM 往返压到固定 **2 轮**——下条那个步数闸门因此不再是建议链的瓶颈。行为变化两处：① 两件工具的**返回形状统一为批量信封** `{results[], count, advised|archived, failed, note}`（单只也给一条元素的数组），只影响模型读法，HTTP 契约与界面零变化；② `/建议` 技能模板升 **v1.3.0**（新增「批量口径」段：一轮出数一轮归档、每条四要素齐、数字不得跨标的借用、超 10 分批）。两者同镜像到位——镜像版本变化触发 §6 版本戳强刷刷新系统技能，不会新代码配旧模板。留档形态不变：仍一只一行 `advice_history`，analysis 屏读法不受影响。**建议升级后走查一次**：微信/QQ 里说「把持仓都跑一遍建议」，看是否两轮收口、逐只留档行齐全（含某只日线缺失时其余照常、失败那条如实报缺失）。
 - **单回合步数上限（robit 0.9.0 起 `[app] max_steps` 真正生效，docs/07 R18）**：升级本身不改行为——卷内 config 历来写的 `max_steps = 20` 与旧硬编码同值。要让长链任务（多标的批量建议、附件多步解析）跑得更久，编辑 `/data/.robit/config.toml` 把该值改大（如 `50`）后 `docker compose restart zimu`（卷内文件播种永不覆盖）。**两闸并存**：步数上限（一步 = 一次 LLM 调用 + 它那批工具）与 `[app.context] max_tool_calls_per_turn`（缺省 30，回合内工具调用总数）——每步只调一个工具先撞前者，每步并行调多个才可能先撞后者。**触顶不再是故障**：旧形态那条「❌ Error: Agent internal error: Max iterations reached (20)」已退役，改为中文提示收尾（含已消耗步数/调用数，回「继续」接着做），并落 `warn` 日志（此前该分支零日志，事后无从查起）。
 - **IM `/stop` 与 Web「取消」（robit 0.9.0 起两侧都真生效；Web 半边随 ADR-0031 接通）**：微信/QQ 会话里发 `/stop` 可掐断进行中的回合（此前只是往队尾塞消息、要等整回合跑完），零配置零动作；chat 屏输入行的「取消」按钮现在走 `Agent::turn_cancel()` 句柄**真的停**（不再发起下一次模型调用、不再跑尚未开跑的工具批次），并按结果分档回话：202 已停止、409 当前没有进行中的回合、503 智能体已退出。**共同的如实边界**：正在执行的**那一批工具会跑完**（框架没给 bash 接进程级 kill），所以取消长批量取数时仍要等当前这批收口；已流出的正文保留并留档，尾部带「已取消本回合」标记。空闲误按不会把会话打死。
+- **微信「正在输入」（robit 0.10.0；子木接线随 ADR-0032，`07` R13⑦ 全链收口）**：升级后**零配置生效**——微信绑定会话里发消息，智能体回合进行中客户端显示「正在输入」，回复送达 / `/stop` 取消即灭，关停硬 abort 时代灭灯（此前该灯实测能常亮 87s）。走独立 sendtyping 端点：**不占消息反刷配额**、不产消息、不进会话档案、不影响推送链；缺省 10s 续亮一次，连续 3 次失败自动熔断降级并落 `warn`。想关掉，编辑 `/data/.robit/config.toml` 追加后 `docker compose restart zimu`（卷内 config 播种永不覆盖）：
+
+  ```toml
+  [channels.wechat_bot]
+  typing = false            # 或 typing_refresh_secs = 0 → 只发一次不刷新
+  ```
+
+  QQ 端不受影响（官方 Bot 无 typing API，`supports_typing = false`）。同批 weixin-agent 协议层改为镜像内置（vendored）：**卷内 `wechat-state.json` 格式未变，无需重新扫码**；镜像内登录 CLI 同步升 0.10.0（`deploy/docker/server.Dockerfile`，此前落后 lib 两版）。走查一次即可：微信发一句会触发多步工具的话，看输入状态是否点亮、回复后是否熄灭。
 - 版本真值：`/api/health` 的 `version` 字段 = 镜像版本（与 git tag 一致）。
 - 回滚：compose `image:` 钉旧版 tag（如 `ghcr.io/leexgone/zimu:v0.1.0`）重新 up。
 

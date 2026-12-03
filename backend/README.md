@@ -68,14 +68,15 @@ read/bash 自动解析，ADR-0014）。落盘卫生规则复刻 robit-agent medi
 （R12 诉求上游公开）；axum 因此启用 `multipart` feature。
 
 QQ IM 通道（P7-T2/T5，ADR-0011）：`[zimu.channels].qq = true` 时 zimu-server 内
-挂 `ChatbotManager<BoundOnly<QqPlatformAdapter>>`（robit-chatbot 0.9.0 库面消费，
+挂 `ChatbotManager<BoundOnly<QqPlatformAdapter>>`（robit-chatbot 0.10.0 库面消费，
 robit-qq 二进制不复用）——缺省停用 fail-closed；入站过绑定白名单（`channel_bindings`
 表，未绑定静默丢弃 + 日志留 chat_id），出站推送（T6：预警 + 15:05 净值摘要，
 文案过 QQ markdown 清洗、逐目标 push_log）；重连归 adapter 内置 supervisor，
 宿主循环只兜残余退出。health 透出 `qq_online`。
 
 微信 IM 通道（P6-T2，ADR-0017 / C4 关闭）：`[zimu.channels].wechat = true` 时挂
-`ChatbotManager<BoundOnly<WechatPlatformAdapter>>`（robit-wechat 0.9.0 库面消费）——
+`ChatbotManager<BoundOnly<WechatPlatformAdapter>>`（robit-wechat 0.10.0 库面消费；
+协议层 weixin-agent 已 in-crate vendored，子木不再见到该 crate）——
 微信官方 **iLink AI Bot**（1:1 私聊，chat_id 恒 `private:{ilink_user_id}`；出站
 长轮询**无需公网回调**）。与 QQ 同 working_dir 共 robit.db，会话按
 `(chat_id, source, namespace)` 隔离（R8④ 收口，不拆目录——人格/记忆跨通道同源）；
@@ -84,7 +85,11 @@ robit-qq 二进制不复用）——缺省停用 fail-closed；入站过绑定�
 绑定成功即移除——观察自动化、授权仍人工，内存态重启清零），出站推送共用 **caps 参数化链**
 （`channel_push.rs`：通道词汇 = `T::platform_name()`、清洗 = `T::capabilities()`，
 **全文透传不自截**——长度守卫归 robit adapter（ADR-0020，微信 ≤3 段分段 / QQ 单条截断+省略号）；
-复合 pusher 逐通道顺序 OR，`SchedulerCore` 签名不动）。
+复合 pusher 逐通道顺序 OR，`SchedulerCore` 签名不动）；
+**忙碌状态信号（typing）**随 robit 0.10.0 落地并由 `BoundOnly` 转发出站（ADR-0032）——
+微信端回合进行中显示「正在输入」，10s 自动续亮、回复/取消即灭、drain 硬 abort 由
+manager 代灭；关闭 = 卷内 `[channels.wechat_bot] typing = false` 重启生效
+（播种永不覆盖，docs/08 §6）。QQ 不受影响（`supports_typing = false`）。
 health 透出 `wechat_online` + `qq_enabled`/`wechat_enabled`（启动开关快照，
 界面只读区分「未启用」与「离线」，拍板⑤⑥）。
 
@@ -93,7 +98,7 @@ health 透出 `wechat_online` + `qq_enabled`/`wechat_enabled`（启动开关快�
 ```powershell
 # 先停 zimu-server——WechatState::save 非原子整文件覆盖且运行中无互斥，
 # 健康期并发登录写入的新 token 会被 adapter 旧内存快照覆盖（ADR-0017 D3 / R13④）
-cargo install robit-wechat --version 0.9.0   # 或 robit 仓 cargo run -p robit-wechat -- login
+cargo install robit-wechat --version 0.10.0   # 或 robit 仓 cargo run -p robit-wechat -- login
 robit-wechat -w e:\Github\StockAgent\backend login   # 终端二维码 + 配对码，一次性换长期 token
 # 0.3.1 起 login 支持 Ctrl+C 取消（不写半成品 state 文件）
 # 产物 backend/.robit/wechat-state.json（含 bot_token 凭据，已被 **/.robit/* gitignore
@@ -407,7 +412,34 @@ COALESCE 语义——`None` 字段保持原值（数据层配置的 ETF `limit_p
 
 ## 运行 zimu-agent-cli（调试 REPL）
 
-robit 全家消费 crates.io 正式版 `0.9.0`（2026-11-30 发版，**第八轮回路 R18 收口**，
+robit 全家消费 crates.io 正式版 `0.10.0`（2026-12-02 发版，**R13⑦ 全链收口**：
+微信原生「正在输入」落地 + weixin-agent 协议层 in-crate vendored）。该版上游
+`robit-agent` / `robit-web` / `robit-qq` **源码零改动**（纯版本跟随）→ 子木无新事件
+变体要补穷举 match 臂、SSE wire 不变、robit.db 无迁移、`docs/api/openapi.json`
+零动（契约测试 `checked_in_openapi_json_is_up_to_date` 原样过）。公开 API 纯新增：
+`ChatbotFrontend::notify_turn_aborted()`（manager drain 第 3 级 `task.abort()` 不给
+回合发 `TurnComplete` 的机会，适配器的刷新循环会永不停止——真机实测 87s 常亮，
+现由 manager 代灭灯并复位 busy）、robit-ai `WechatBotConfig` 的 `typing` /
+`typing_refresh_secs`、robit-wechat `WechatConfig` 的 `typing` / `typing_refresh`
+（该结构体不是 `non_exhaustive` → 子木测试字面量一次性编译失败，本批**唯一硬错**，
+见 `wechat_channel.rs::tests::cfg`）。**typing 已消费（ADR-0032，2026-12-03）**：
+微信侧缺省即开（真机探针定案客户端渲染该状态、走独立 sendtyping 端点不占消息
+反刷配额、10s 节律刷新、连续 3 次失败熔断降级），而子木交给 manager 的是
+`BoundOnly` 装饰器——trait 默认 `set_typing` 是 no-op、默认 `typing_enabled` 读
+`capabilities()`，两条都不转发就等于**灯从不点亮且无视 `[channels.wechat_bot]
+typing = false` 的显式关闭**（升级期零日志零报错，纯静默）。现
+`channel_adapter.rs` 补两方法转发，守卫测试 `boundonly_forwards_typing` 用
+「caps 宣称支持 + 实例报关闭」的矛盾对把两侧各自钉住；QQ 不受影响
+（`PlatformCaps::qq().supports_typing = false`），推送链直调 `send_message`
+与 typing 无关（不产消息、不经入站白名单）。依赖连带：weixin-agent 由 registry
+依赖转 vendored → `Cargo.lock` 净减五包（`weixin-agent` / `system-configuration(-sys)`
+/ `core-foundation 0.9` / `windows-registry`，即 native-tls 平台胶水整体出图），
+**零新增包**（aes / ecb / cipher / md-5 / dashmap / rand 0.9 / serde_repr / url /
+urlencoding 原已随其入图）；reqwest 多 `gzip` feature；rusqlite 维持 0.43 无连带。
+镜像内登录 CLI 同步 0.8.0→0.10.0（修既有漂移；`state.rs` 未动 → 卷内
+`wechat-state.json` 格式兼容，**NAS 不必重扫码**）。
+
+上一版 0.9.0（2026-11-30 发版，**第八轮回路 R18 收口**，
 事故驱动：子木 NAS 微信端实吃「❌ Error: Agent internal error: Max iterations
 reached (20)」而 `[app] max_steps` 配了毫无效果）：`[app] max_steps` **自此真正生效**
 ——该键此前被解析、被文档推荐却全仓零读取点，回合上限硬编码在 `run_agent_loop` 与
@@ -643,7 +675,7 @@ fixtures，两边实现永不互相「对拍」，只对黄金向量。
 ## 目录
 
 ```text
-Cargo.toml                  workspace（robit crates 消费 crates.io 0.9.0 正式版 + robit-wechat，其余依赖版本与 robit workspace 对齐）
+Cargo.toml                  workspace（robit crates 消费 crates.io 0.10.0 正式版 + robit-wechat，其余依赖版本与 robit workspace 对齐）
 crates/zimu-server/         主服务：health + 静态托管 + Agent SSE 会话 + 持仓录入/直接维护 API + 行情 API + 预警/快照/留痕 API + 建议留档 API + 自选 API + OpenAPI 契约（Ctrl+C 优雅关闭）
                             ├─ lib.rs            /api/* 业务路由装配（api_router + /api/openapi.json，集成测试同一入口）
                             ├─ main.rs           启动接线（store/market 先于 Agent 装配——工具与 HTTP 同句柄；调度器 spawn + 复盘回调接 WebBridge，P4-T7；robit 配置缺失时优雅降级；bin 侧契约键集单测）
@@ -652,7 +684,7 @@ crates/zimu-server/         主服务：health + 静态托管 + Agent SSE 会话
                             ├─ qq_channel.rs     QQ 通道 supervisor（T5：退避重建 + 占位符凭据闸门；ActiveAdapter 泛型槽别名）
                             ├─ wechat_channel.rs 微信通道 supervisor（ADR-0017：iLink Bot + token 失效终态 60s 探测恢复 + 凭据闸门）
                             ├─ channel_push.rs   caps 参数化推送链（lib：ActiveAdapter<T> + push_to_bound<T> + 文案组装 + 复合 pusher，ADR-0017 D5）
-                            ├─ channel_adapter.rs BoundOnly 入站白名单装饰器（lib，通道无关；fail-closed）
+                            ├─ channel_adapter.rs BoundOnly 入站白名单装饰器（lib，通道无关；fail-closed；trait 默认方法逐条转发，含 typing 两方法 ADR-0032）
                             ├─ channel_bindings.rs /api/channel_bindings GET/POST/DELETE（lib，绑定关系界面管理拍板⑤）
                             ├─ testutil.rs       lib 单测共享装置（MockPlatform 宏 + 临时 store，#[cfg(test)]）
                             ├─ holdings_api.rs   /api/holdings* 录入流程（P4-T1）+ 直接维护 PUT/DELETE + /api/holding_edits 留痕读取（ADR-0009）；错误→状态码映射，utoipa::path 契约标注

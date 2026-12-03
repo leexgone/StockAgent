@@ -253,6 +253,10 @@ mod tests {
             // robit 0.4.0 新字段：保守缺省（节流启用）——闸门测试只看 bot_token
             rate_limit: robit_chatbot::throttle::ThrottleConfig::default(),
             progress_hint: None,
+            // robit 0.10.0 新字段（typing 缺省开 / 10s 刷新）：闸门测试不驱动出站，
+            // 取库内缺省同值即可
+            typing: true,
+            typing_refresh: std::time::Duration::from_secs(10),
         }
     }
 

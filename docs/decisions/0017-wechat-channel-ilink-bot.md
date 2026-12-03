@@ -48,6 +48,6 @@ wechat 屏是 P5-T2 唯一余屏（gate C4）。其「推送订阅」卡背后�
 - **2000 字截断不分段**：长摘要/回复被截（caps 驱动按行截断 + 省略标记）；微信纯文本无 Markdown、不支持原地编辑。（已被 ADR-0020 取代：robit 0.4.1 起微信直调 ≤3 段分段，0.5.1 起先投影再分段；宿主自截层移除。）
 - **入站媒体无大小守卫**（R13①）：白名单内 peer 可落大文件，磁盘增长面；media/ 已 gitignore，保留策略可选启用 `[app.bot.media]`。
 - **wechat group 绑定惰性**：后端端点词汇向前兼容不拒 wechat+group，但 adapter 只产 private chat_id——此类绑定永不匹配；前端表单选 wechat 时 kind 锁死 private。
-- **依赖树新增**：weixin-agent 0.3 / qrcode / clap / tokio-util（robit-wechat lib 消费即编译 login 模块依赖，仅编译成本）。
+- **依赖树新增**：weixin-agent 0.3 / qrcode / clap / tokio-util（robit-wechat lib 消费即编译 login 模块依赖，仅编译成本）。**补记（2026-12-03，robit 0.10.0 / ADR-0032）**：weixin-agent **不再是 registry 依赖**——协议层已 in-crate vendored 进 robit-wechat（形态 B：上游 0.3.0 + client 级 typing delta，MIT 合规三件套随包），子木依赖树该项消失，连带 native-tls 平台胶水整体出图（`Cargo.lock` 净减五包、零新增）；`state.rs` 未动 → 卷内 `wechat-state.json` 跨该版兼容，升级不需重扫码。本条 D3 停服登录约定与 R13①②③④⑤⑥ 边界**不受影响，照旧有效**。
 
 **以后要改回来得动哪里**：换渠道 → 新 ADR 取代本条 + `wechat_channel.rs` 换 adapter；Web 扫码 → robit 补非交互式登录 API（R13）后前端绑定卡加扫码流程 + 本条 D3 修订；订阅体系 → **C15 已于 2026-11-29 拍板不做（此路关闭，重启需新拍板）**；届时才涉及 schema v5 + 端点 + 03 §12 口径 + push 卡翻真；inject_message 推送 → 另案 ADR + 复合 pusher 换实现（SchedulerCore 不动）；拆 working_dir → 须重新审视人格/记忆分叉（ADR-0011 拍板⑧）。

@@ -11,7 +11,11 @@
 //!   第二道闸（绑定即授权，解绑后回复自然停：入站没了，出站由推送侧另行判定）；
 //! - **判定失败按未绑定**（fail-closed）：store 出错时宁可不回应答，日志吼出来；
 //! - `capabilities()` 是 trait 关联静态函数——generic impl 里 `T::capabilities()`
-//!   静态转发即可，装饰器不改变平台能力宣称。
+//!   静态转发即可，装饰器不改变平台能力宣称；
+//! - **trait 的默认方法也必须逐条转发**（ADR-0032）：默认实现是 no-op / 读 caps，
+//!   平台真实现另有更精确的判定——`set_typing` + `typing_enabled` 即此例（不转发
+//!   则装饰器静默吞掉微信「正在输入」，且无视 `typing = false` 的显式关闭）。
+//!   robit 每加一个默认方法，这里都要过一遍（守卫测试 `boundonly_forwards_typing`）。
 
 use std::sync::Arc;
 
@@ -111,6 +115,21 @@ impl<T: PlatformAdapter + 'static> PlatformAdapter for BoundOnly<T> {
     ) -> Result<SendResult> {
         self.inner.send_media_message(chat_id, file_url, file_name, media_type).await
     }
+
+    /// 忙碌状态信号转发（robit 0.10.0 微信原生 typing，ADR-0032）：装饰器不改平台
+    /// 能力宣称，也就不该吃掉能力——不覆写则吃 trait 默认 no-op，灯**永远不亮**且
+    /// 一声不响（真机形态：微信端全程无「正在输入」）。typing 是出站 ephemeral
+    /// 信号，不产消息、不经入站白名单判定，属本文件既有的「出站不拦」面。
+    async fn set_typing(&self, chat_id: &str, active: bool) -> Result<()> {
+        self.inner.set_typing(chat_id, active).await
+    }
+
+    /// 策略同样转发：微信的 `typing_enabled` 实现读 `[channels.wechat_bot] typing`
+    /// 配置门（不看 caps），而 trait 默认实现读 `capabilities().supports_typing`——
+    /// 不转发就等于**绕过操作者的显式关闭**。
+    fn typing_enabled(&self) -> bool {
+        self.inner.typing_enabled()
+    }
 }
 
 #[cfg(test)]
@@ -200,5 +219,69 @@ mod tests {
             PlatformEvent::Message(m) => assert_eq!(m.sender.chat_id, "private:WXME"),
             other => panic!("期望 Message，得到 {other:?}"),
         }
+    }
+
+    /// typing 专用装饰对象（守卫测试用，不复用 `mock_platform!`：宏按 (名字, caps)
+    /// 生成，容不下「实例级策略」这一维）。两侧形状刻意互相矛盾——
+    /// `capabilities()` 宣称支持 typing（wechat 真值），实例 `typing_enabled` 报 false
+    /// （模拟操作者在 `[channels.wechat_bot] typing = false` 显式关闭）：
+    /// 默认实现看 caps、真转发看实例，一眼分辨装饰器有没有把方法交下去。
+    struct TypingMock {
+        lights: std::sync::Mutex<Vec<(String, bool)>>,
+        enabled: bool,
+    }
+
+    #[async_trait]
+    impl PlatformAdapter for TypingMock {
+        fn capabilities() -> PlatformCaps {
+            PlatformCaps::wechat()
+        }
+        fn platform_name() -> &'static str {
+            "wechat"
+        }
+        async fn recv_event(&self) -> Result<PlatformEvent> {
+            Err(robit_agent::error::AgentError::InternalError("本测试不喂入站事件".into()))
+        }
+        async fn send_message(&self, _chat_id: &str, _text: &str) -> Result<SendResult> {
+            Ok(SendResult { msg_id: "mock".into() })
+        }
+        async fn set_typing(&self, chat_id: &str, active: bool) -> Result<()> {
+            self.lights.lock().unwrap().push((chat_id.into(), active));
+            Ok(())
+        }
+        fn typing_enabled(&self) -> bool {
+            self.enabled
+        }
+    }
+
+    /// 忙碌状态信号必须穿透装饰器（ADR-0032 / robit 0.10.0 typing，`docs/07` R13⑦ 收口）。
+    /// 钉住两条独立失效面：
+    /// ① `set_typing` 不转发 → 吃 trait 默认 no-op，微信「正在输入」从不点亮且零日志；
+    /// ② `typing_enabled` 不转发 → 默认实现按 `capabilities()` 报 true，
+    ///    把操作者 `typing = false` 的显式关闭绕过去。
+    /// 真机形态（升级前）：微信端全程无输入状态——本测试是它唯一的离线回归面。
+    #[tokio::test]
+    async fn boundonly_forwards_typing() {
+        let store = tmp_store("typing");
+        let inner = Arc::new(TypingMock { lights: std::sync::Mutex::new(Vec::new()), enabled: false });
+        let adapter = BoundOnly::new(inner.clone(), store, "wechat", Default::default());
+
+        assert!(
+            !adapter.typing_enabled(),
+            "typing_enabled 须转发出站策略：默认实现读 caps 会误报 true，绕过配置显式关闭"
+        );
+
+        // 灯态原样抵达 inner（未转发则记录恒空）；且不经入站白名单——
+        // typing 是出站 ephemeral 信号，与「谁能对子木说话」无关
+        adapter.set_typing("private:UNBOUND", true).await.unwrap();
+        adapter.set_typing("private:UNBOUND", false).await.unwrap();
+        assert_eq!(
+            inner.lights.lock().unwrap().as_slice(),
+            [
+                ("private:UNBOUND".to_string(), true),
+                ("private:UNBOUND".to_string(), false)
+            ],
+            "set_typing 未转发则 trait 默认 no-op 把灯吃掉"
+        );
     }
 }

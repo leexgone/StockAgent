@@ -7,6 +7,28 @@ version = "0.1.13"
 edition = "2021"
 
 # 共同演进（P2-T5 回路，见 docs/06-roadmap.md）：robit 全家消费 crates.io 正式版。
+# 0.10.0（2026-12-02）= 子木 R13⑦ 全链收口（typing 从「框架侧抽象」走到「微信实现」）：
+# 微信原生「正在输入」落地（`typing` 模块：per-chat 状态格、幂等迁移、10s 定时刷新、
+# 连续 3 次失败熔断、shutdown 级流、best-effort 不阻塞回合；真机探针 P1–P4 定案客户端
+# 会渲染该状态且不占消息反刷配额，故**缺省即开**）+ weixin-agent 协议层 **in-crate
+# vendored（形态 B）**——上游 0.3.0 + client 级 typing delta 内嵌
+# `robit-wechat/src/weixin_agent/`，摆脱上游发版排期且 crates.io 发布链零中断（上游
+# PR #4 合并后按 robit runbook 十分钟级回退 registry 依赖）。**robit-agent / robit-web /
+# robit-qq 源码零改动**（纯版本跟随）→ 无新事件变体、无穷举 match 补臂、无 wire 变化、
+# robit.db 无迁移、子木会话档案与契约零动。公开 API 纯新增走 minor：
+# `ChatbotFrontend::notify_turn_aborted()`（manager drain 第 3 级 `task.abort()` 不给回合
+# 发 TurnComplete 的机会，此前实测 87s 常亮）+ robit-ai `WechatBotConfig` 的
+# `typing`/`typing_refresh_secs` 两键（`[channels.wechat_bot]`，缺省 true / 10s）。
+# 子木适配面两处：① 测试 `WechatConfig` 字面量补 `typing`/`typing_refresh`
+# （wechat_channel.rs，本批**唯一硬编译错**——该结构体不是 non_exhaustive）；
+# ② **消费 typing**（ADR-0032）：`BoundOnly` 补 `set_typing`/`typing_enabled` 转发——
+# 装饰器不转发则 trait 默认 no-op 把灯静默吃掉，且默认 `typing_enabled` 吃
+# `capabilities()` 会绕过操作者的显式关闭；守卫测试 `boundonly_forwards_typing` 钉死
+# 两侧，框架侧诉求（新增默认方法对装饰器静默失效）登记 `docs/07` R19。
+# 附带依赖治理：reqwest 全树统一 rustls 栈 → native-tls 平台胶水出图（Cargo.lock
+# 净减五包：weixin-agent / system-configuration(-sys) / core-foundation 0.9 /
+# windows-registry；零新增包，aes/ecb/cipher/md-5/dashmap/rand0.9 等原已随
+# weixin-agent 在图中）；rusqlite 维持 0.43 无连带。
 # 0.9.0（2026-11-30）= 子木 R18 落地（第八轮回路，事故驱动：NAS 微信端实吃
 # 「❌ Error: Agent internal error: Max iterations reached (20)」而 `[app] max_steps`
 # 毫无效果）：`Agent::with_max_steps(Option<usize>)` 接线（builder 范式同
@@ -132,17 +154,17 @@ edition = "2021"
 # 升级版本前先想 robit 那边的节奏，约定见 CLAUDE.md；开发期可临时改回
 # git = "https://github.com/leexgone/robit", tag/rev = … 消费未发布改动。
 [workspace.dependencies]
-robit-ai = "0.9.0"
-robit-agent = "0.9.0"
-robit-web = "0.9.0"
+robit-ai = "0.10.0"
+robit-agent = "0.10.0"
+robit-web = "0.10.0"
 # PR3/T5 QQ 通道（ADR-0011）：robit-chatbot 平台无关基座（ChatbotManager/PlatformAdapter）
 # + robit-qq 平台 adapter（lib 面消费，二进制不复用）。
 # rusqlite 0.43 对齐由 robit-agent 传递依赖保证（libsqlite3-sys links 单例）。
-robit-chatbot = "0.9.0"
-robit-qq = "0.9.0"
+robit-chatbot = "0.10.0"
+robit-qq = "0.10.0"
 # P6-T2 微信通道（ADR-0017）：robit-wechat iLink Bot adapter（lib 面消费，
 # 登录走部署侧 CLI `robit-wechat login`，bin 不复用）。
-robit-wechat = "0.9.0"
+robit-wechat = "0.10.0"
 # [zimu.channels] 通道开关解析（拍板⑥）：robit 类型化 Config 不认识子木自有节、
 # 会静默忽略——子木侧对同一份 config.toml 做 raw 解析，两处读同一文件互不冲突。
 toml = "1.2"
