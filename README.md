@@ -20,7 +20,9 @@ docker compose pull && docker compose up -d
 
 ## 裸机开发形态（贡献者）
 
-**当前阶段：P4 数据管道与存储收官（2026-10-29）——录入 API + SQLite 存储、`datafetch` 行情 sidecar 正式化、`zimu-market` Rust 行情适配器 + `/api/market/*`（刷新回写→`recalc` 重算、市场时钟、sidecar 挂了整体降级不瘫）、OpenAPI 契约同源（serde 结构体生成 `docs/api/openapi.json`，契约测试样例响应过 schema 校验，前端 TS 类型自契约生成）（2026-10-28，C5 关闭）；agent 领域工具与 Skill 模板（P4-T6）——`zimu-agent` crate 8 工具 + `skills/` 三模板（/复盘 /盘前 /建议），打分按 ADR-0007 规则函数出数（03 §10 生产口径 + 黄金向量 advice 组）、模型只写文案且数字列先落 `advice_history` 留档；调度与预警引擎（P4-T7）——交易日盘中分钟级轮询（预警判定口径 03 §12 + 黄金向量 alerts 组，同日同型去重落 `alerts`）+ 15:05 盘后链（`equity_snapshots` 净值快照幂等写入、`/复盘` 注入 agent 会话、`push_log` 留痕）+ `GET /api/alerts` 等三端点；P1 原型定稿收官（2026-10-29，T9 人工验收通过——7 屏 × file:///http.server 两种方式控制台零报错，窄屏/真实时钟/刷新/预警链路/空态走查全过）；P5 前端移植开工——T1 工程约定 ✅（2026-10-29，[ADR-0008](docs/decisions/0008-frontend-conventions.md)：react-router v7 路由表 + openapi-fetch 契约客户端 + zustand 状态基线，手写组件 + 设计令牌不引 UI 库）；T2 逐屏移植 🔨——index 工作台 ✅（真实数据接线，mock 层 demo.ts 清零）、dashboard 总览仪表盘 ✅（2026-10-30，手写 SVG 图表组件 + 净值/沪深 300 基准对齐走 domain perf + 自选卡增删维护——B13 全链闭合）、holdings 持仓管理 ✅（2026-10-30，加减仓抽屉接 API——实时试算走 `src/domain` 黄金向量纯函数、提交以后端收据覆盖，收口 P4-T1）、analysis 分析建议 ✅（2026-10-30，结论/四维/得分/目标止损读 `/api/advice` 留档原值 + 真实 kline 蜡烛图，绝不伪造建议、无留档走诚实空态）、chat 智能问答 ✅（2026-10-30 功能对等，真实 Agent SSE 线程 + 上下文/边界/最近会话三卡，依据来源 = Agent 实调工具不伪造引用）、diagnosis 组合诊断 ✅（2026-10-30，风险指标只用 `perf` 黄金向量七字段 + `volSynth` 再平衡测算，B11 未定稿项 beta/相关系数不臆造）——**T2 除 C4 闸门外全部移植完成，余 wechat（gate C4）；T3 ✅ design/ 已冻结（README 加横幅指向 frontend/，原型保留为验收基准）**。** 技术路线已定案（[ADR-0005](docs/decisions/0005-tech-route-rust-robit-react-sidecar.md)）：Rust + [robit](https://github.com/leexgone/robit) agent 基建 / React + Vite 前端 / Python 行情 sidecar / SQLite。已跑通：`backend/`（axum）托管 `frontend/`（React）构建产物、单端口起服务——index 工作台静态复刻 + 智能问答 SSE 会话（robit Agent）+ **手工逐笔录录入 API（`/api/holdings/trade` 等，校验复用领域库、落 SQLite 事务）**；`docs/03` 全部数字口径落成 Rust（`zimu-domain`）与 TS（`frontend/src/domain/`）两份纯函数实现，跑同一份黄金测试向量全绿。`design/` 原型（零构建、演示样本）保留为设计参照与验收基准。
+**当前阶段**：P1–P6 全收官——MVP 垂直切片 2026-11-27 达成（NAS 容器连续 5 个交易日端到端实跑 + 无人值守一周），正在推 P7 增强线。P4 数据管道与存储、P5 前端移植（七屏全接真实数据）均已完成；`design/` 原型已冻结（2026-10-30），保留为设计参照与像素/交互验收基准。逐阶段任务、验收与拍板记录在 [docs/06-roadmap.md](docs/06-roadmap.md) 与 [docs/07-backlog.md](docs/07-backlog.md)，**本页不追更进度**。
+
+技术路线定案见 [ADR-0005](docs/decisions/0005-tech-route-rust-robit-react-sidecar.md)：Rust + [robit](https://github.com/leexgone/robit) agent 基建 / React + Vite 前端 / Python 行情 sidecar / SQLite。真值链一条：**sidecar 取行情 → `zimu-market` 适配降级 → `zimu-domain` 出数字 → `zimu-store` 落库 → REST/SSE 界面 + IM 双通道推送**。`docs/03` 全部数字口径落成两份纯函数实现——Rust（`zimu-domain`）与 TS（`frontend/src/domain/`），跑同一份黄金测试向量全绿；界面拿到的派生数字一律来自服务端，前端不自算第二套。
 
 ```powershell
 # 运行（生产形态：后端托管前端构建产物，单端口）
@@ -53,20 +55,22 @@ python -m http.server 8000 --directory design   # 原型：或直接双击 desig
 
 | 路径 | 内容 |
 |---|---|
-| `backend/` | Rust 服务（Cargo workspace）：`zimu-server`（axum 主服务——health + SPA 静态托管 + Agent SSE 会话 + 持仓录入 API + 行情 API + 预警/快照 API + OpenAPI 契约，bin 侧启动调度器）、`zimu-domain`（领域纯函数库：`docs/03` 全部数字口径的 Rust 实现 + 黄金向量测试，含打分模块 `advice` 与预警判定 `alert`）、`zimu-store`（存储层：SQLite schema + 迁移 + 录入事务 + 行情回写 + 建议/预警/快照/推送日志读写，P4）、`zimu-market`（行情适配器：sidecar 唯一消费入口——契约模型/降级/市场时钟，P4-T4）、`zimu-agent`（agent 应用层：领域工具 + Skill 加载 + 刷新链服务 + 调度预警引擎，P4-T6/T7）、`zimu-agent-cli`（Agent 调试 REPL）；细节见 `backend/README.md` |
-| `skills/` | Agent Skill 模板（P4-T6）：盘后复盘 / 盘前关注 / 建议生成三份 SKILL.md（robit 约定），内嵌 `03` 口径引用、免责边界与「文案数字必须原样取自工具返回」硬规则 |
-| `frontend/` | React + TS + Vite 前端：index 工作台 + dashboard 总览仪表盘 + holdings 持仓管理 + analysis 分析建议（P5-T2 真实数据接线，mock 层已删；dashboard 含手写 SVG 图表 `components/charts/*`——折线/迷你走势/环形/蜡烛/得分弧，kline 与 watchlist store，自选增删维护入口 = B13 前端半边；holdings 含加减仓抽屉 `TradeDrawer`——实时试算走 `src/domain` 纯函数、提交 `POST /api/holdings/trade` 以后端收据覆盖 = P4-T1 收口，trades store；analysis 读 `/api/advice` 留档原值 + 真实 kline 蜡烛，绝不伪造建议、无留档走诚实空态；chat 智能问答功能对等——真实 Agent SSE 线程 `ChatPanel` + 上下文/边界/最近会话三卡；diagnosis 组合诊断——`perf` 七字段 + `volSynth` 再平衡测算，B11 未定稿项不臆造）+ 占位屏（P5-T2 逐屏替换，余 wechat gate C4）；`src/domain/` 为 TS 领域共享层（镜像 `zimu-domain`），`src/api/schema.d.ts` 为 OpenAPI 契约生成的类型面（P4-T5），设计令牌在 `src/styles/tokens.css`；P5-T1 工程约定落地（ADR-0008）——react-router 路由表 `src/routes.ts`（未移植屏 = 占位屏）+ openapi-fetch 客户端 `src/api/client.ts` + zustand 状态基线 |
-| `datafetch/` | Python 行情 sidecar（uv + FastAPI + akshare/baostock）：P4-T3 正式化——`/quote` `/kline` `/cb_list` `/calendar` + 兜底链/熔断/限频/缓存/错误契约，主源故障降级不崩；由 `backend/crates/zimu-market` 唯一消费（P4-T4 已接线） |
-| `deploy/` + `compose.yaml` | Docker 发布基建（ADR-0018）：双镜像 Dockerfile + entrypoint（幂等播种人格/config）+ 配置模板；仓库根 compose 一键起、`.env.example` 凭据模板 |
-| `.github/workflows/` | CI 门禁（前端漂移守卫 + 后端全 workspace + datafetch 双架构）与 tag 驱动发布流水线（版本守卫 → 双架构矩阵 → GHCR manifest 合并 → 容器冒烟 → GitHub Release） |
+| `backend/` | Rust 服务（Cargo workspace，六 crate）：`zimu-server`（axum 主服务——health + SPA 静态托管 + Agent SSE 会话 + Web 文件上传 + 会话档案/重置 + 通道绑定管理 + 持仓/行情/建议/预警/快照 API + OpenAPI 契约；bin 侧启动调度器与 QQ/微信双 IM 通道，Ctrl+C 逐通道优雅关闭）、`zimu-agent`（agent 应用层：领域工具 16 件 + robit 标准工具面 + Skill 加载 + 刷新链服务 + 调度预警引擎 + 唯一装配线 `assembly::AgentCore`，Web/IM/CLI 共用）、`zimu-domain`（`docs/03` 全部数字口径的**唯一 Rust 实现** + 黄金向量测试；含 `advice` 打分、`alert` 预警判定、`fmt` 千分位纯排版；零依赖纯函数库）、`zimu-store`（存储层：SQLite 十表 + user_version 逐版迁移 + 录入事务 + 持仓直接维护留痕 + 行情回写 + 建议/预警/快照/推送/自选/会话档案/绑定读写；只复用 domain 校验，不新定义口径）、`zimu-market`（sidecar 唯一消费入口：类型化契约 / 降级三分类 / 市场时钟 / 当日 bar 合成 / 行业映射缓存）、`zimu-agent-cli`（Agent 调试 REPL）；细节见 `backend/README.md` |
+| `skills/` | Agent Skill 模板四份（robit 约定）：盘后复盘 / 盘前关注 / 建议生成 / 组合诊断，内嵌 `03` 口径引用、免责边界与「文案数字必须原样取自工具返回」硬规则；ADR-0021 起兼任**播种源**——应用初始化把系统技能播种进 `<working_dir>/.robit/skills/`，运行时加载单源在那个目录，用户可自增技能 |
+| `frontend/` | React + TS + Vite 生产前端，**七屏全接真实数据**：index 工作台 / dashboard 总览仪表盘（手写 SVG 图表 `components/charts/*`，批量日线走 store 分批池限并发）/ holdings 持仓管理（加减仓抽屉 `TradeDrawer` 实时试算 + ADR-0009 直接维护与维护记录）/ analysis 分析建议（读 `/api/advice` 留档原值，无留档走诚实空态）/ chat 智能问答（真实 Agent SSE `ChatPanel` + 文件上传 + `/context` 回执卡 + 回合取消，会话真值在服务端）/ diagnosis 组合诊断（`perf` 黄金向量字段 + `volSynth` 再平衡测算）/ wechat 助理接入（通道状态只读 + 绑定管理 + 全通道推送日志，ADR-0017）；`src/domain/` 为 TS 领域共享层（镜像 `zimu-domain`，跑同一份黄金向量），`src/api/schema.d.ts` 由契约生成（`npm run gen:api`，不手改），工程约定 ADR-0008——路由表 `src/routes.ts` + openapi-fetch 客户端 `src/api/client.ts` + zustand store 按域拆；设计令牌在 `src/styles/tokens.css` |
+| `datafetch/` | Python 行情 sidecar（uv + FastAPI + akshare/baostock）：`zimu_datafetch/` 包五端点 `/quote` `/kline` `/cb_list` `/calendar` `/sector_map` + 兜底链/熔断/限频/缓存 + `DfError` 错误契约（主源故障降级不崩）；仅监听容器网络 8300，由 `backend/crates/zimu-market` 唯一消费；两阶段构建，镜像 441MB、非 root（ADR-0018 D1） |
+| `deploy/` + `compose.yaml` | Docker 发布基建（ADR-0018）：双镜像 Dockerfile + entrypoint（幂等播种人格/config，镜像版本变化按卷内版本戳强刷系统技能）+ 配置模板；仓库根 compose 一键起、`.env.example` 凭据模板（**凭据单通道**：只走根 `.env`） |
+| `.github/workflows/` | CI 门禁（前端漂移守卫 + 后端全 workspace + datafetch 双架构 + 镜像构建）与 tag 驱动发布流水线（四处版本字段守卫 → 双架构矩阵 → GHCR manifest 合并 → 容器冒烟 → GitHub Release） |
 | `design/` | 界面原型（**P5-T3 已冻结 2026-10-30**：设计参照与像素/交互验收基准，生产实现在 `frontend/`，原型只保留不再新增功能）——7 个页面 + 共享样式/数据/图表层，说明见 `design/README.md` |
-| `fixtures/golden/` | 黄金测试向量：数字口径的权威样例集（11 组 126 用例，含 advice 打分、alerts 预警与 bench 基准对齐组；B11/B12 定稿随 2026-10-30 扩 5 例；ADR-0023 纪律参考曾于 2026-11-26 让 advice 组键换形 + 扩 1 例，ADR-0024（2026-11-28）起纪律键整体退役、advice 组回归纯得分表形态（计数不变）；bench 组随 P7-T10 加入；ADR-0026（2026-11-30）price_limit 组 +4 例（北交所 ±30% 与沪 B 股反向锚）——历史「108 用例」计数漂移一并修正为 runner 实数），Rust 与 TS 两边跑同一份；schema 见 `docs/03` 附录 |
-| `fixtures/api/` | API 响应样例（P4-T5）：每端点一份提交样例，契约测试对其过 OpenAPI schema 校验；前端移植可直接当 mock |
-| `docs/` | 产品规格与工程规范：范围、界面、业务口径、数据契约、设计系统、路线图、待办；`docs/api/openapi.json` 为机器可读 API 契约（由代码生成，见 `04` 附录 C） |
-| `docs/decisions/` | 决策记录（ADR）—— 每个「为什么这样做」都留档 |
-| `CLAUDE.md` | 给 Claude Code 的工程约定，动手前先读这个 |
+| `fixtures/golden/` | 黄金测试向量：数字口径的权威样例集，Rust 与 TS 两边跑同一份——**11 组 126 用例**：`recalc` 5 / `fees` 7 / `dilution` 7 / `discipline` 11（仅 Web 端测算展示，ADR-0024 起不进智能体）/ `lot` 20 / `price_limit` 28（含北交所 ±30% 与沪 B 股反向锚）/ `perf` 5 / `vol_synth` 6 / `advice` 11 / `alerts` 17 / `bench` 9；schema 见 `docs/03` 附录，逐组随哪个 ADR 增删的历史记在 `docs/06-roadmap.md` 与 `docs/07-backlog.md` |
+| `fixtures/api/` | API 响应样例（P4-T5）：每端点一份提交样例，契约测试对其过 OpenAPI schema 校验；前端可直接当 mock |
+| `docs/` | 产品规格与工程规范：范围、界面、业务口径、数据契约、设计系统、路线图、待办、发布运维；`docs/api/openapi.json` 为机器可读 API 契约（由代码生成，永不手改，见 `04` 附录 C） |
+| `docs/decisions/` | 决策记录（ADR）—— 每个「为什么这样做」都留档；已接受的原文不改写，后续变化用 dated 补记 |
+| `CLAUDE.md` | 给 AI 编码代理的工程约定与边界（只留动手会用到的东西，历史不复述），动手前先读这个 |
 
 ## 原型包含的界面
+
+`design/` 七屏（已冻结，仅作设计参照与验收基准）；生产侧同名七屏在 `frontend/`，全部接真实数据：
 
 | 界面 | 职责 |
 |---|---|
@@ -84,21 +88,22 @@ python -m http.server 8000 --directory design   # 原型：或直接双击 desig
 
 - `docs/01-vision-and-scope.md` —— 做什么、不做什么、合规边界
 - `docs/02-screens.md` —— 每屏模块与数据依赖
-- `docs/03-domain-rules.md` —— **口径手册**：整手、费用、摊薄成本、涨跌停、仓位纪律、波动测算（附录＝黄金向量 schema）
+- `docs/03-domain-rules.md` —— **口径手册**：整手、费用、摊薄成本、涨跌停、仓位纪律、波动测算、数字排版（附录＝黄金向量 schema）
 - `docs/04-data-contract.md` —— `window.ZM` 数据契约，接真实数据时唯一的替换边界
 - `docs/05-design-system.md` —— 视觉令牌、红涨绿跌语义、断点
-- `docs/06-roadmap.md` / `docs/07-backlog.md` —— 阶段计划与已知问题
-- `docs/decisions/` —— ADR：文档先行、零构建原型、演示数据边界、技术路线（Rust + robit + React + sidecar）
+- `docs/06-roadmap.md` / `docs/07-backlog.md` —— 阶段计划与已知问题（B 一致性 / C 待决策 / R 框架反馈）
+- `docs/08-release.md` —— 发布与运维：compose 部署、镜像升级与回滚、微信登录、备份、智能体 Python 依赖三层
+- `docs/decisions/` —— ADR：文档先行、零构建原型、演示数据边界、技术路线（Rust + robit + React + sidecar）、Docker GHCR 发布等
 
 ## 三条硬约定
 
-1. **页面上不写死数字。** 总资产、盈亏、占比、集中度等一律从持仓与净值序列派生，避免文案与图表互相打架。
-2. **共享派生逻辑只能放在 `design/assets/data.js`。** 页面不得各自往全局对象上补函数（已有跨页引用踩坑，见 `docs/07-backlog.md`）。
-3. **`design/` 原型不引入构建、框架与第三方依赖**；正式前端按 ADR-0005 在 `frontend/`（React + Vite）另起，原型保留为参照直至迁移完成。
+1. **页面上不写死数字。** 总资产、盈亏、占比、集中度等一律从持仓与净值序列派生，避免文案与图表互相打架（生产侧派生数字以后端为唯一真值）。
+2. **原型共享派生逻辑只能放在 `design/assets/data.js`。** 页面不得各自往全局对象上补函数（已有跨页引用踩坑，见 `docs/07-backlog.md`）。
+3. **`design/` 原型不引入构建、框架与第三方依赖**；正式前端按 ADR-0005 在 `frontend/`（React + Vite）——迁移已于 2026-11-17 七屏齐时完成，原型保留为参照，改动一律走 `frontend/` 与 `docs/`。
 
 ## 免责声明
 
-本项目用于界面与信息架构验证。所有「买入 / 持有 / 卖出」结论均由演示数据生成，**不构成投资建议**；即便接入真实行情，每一笔委托仍需你本人确认。程序不连接券商交易接口，不代提交委托。
+本项目不对接任何交易系统：程序不连券商接口、不代提交委托，**每一笔委托仍需你本人确认**（账户数据只是快照账本，ADR-0012）。接入真实行情后，建议数字由服务端规则函数产出（`zimu-domain::advice`，口径见 `docs/03` §10），模型只负责文案、不转写数字；每条建议都带目标价、止损、失效条件与风险自陈。文案中的 `conf` 指**样本内信号一致性**，不是胜率，不得读作收益承诺。全部内容仅供参考，**不构成投资建议**。
 
 ## 许可
 
