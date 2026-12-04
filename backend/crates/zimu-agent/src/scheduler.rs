@@ -200,8 +200,24 @@ impl SchedulerCore {
             // 全批条数、批失败 = 0；送达失败不重试（下轮已被去重挡住，如实接受），
             // 宿主留痕。
             if let Some(pusher) = &self.push_alert {
-                if !rep.new_alerts.is_empty() && pusher(rep.new_alerts.clone()).await {
-                    rep.alerts_pushed = rep.new_alerts.len();
+                if !rep.new_alerts.is_empty() {
+                    let n = rep.new_alerts.len();
+                    if pusher(rep.new_alerts.clone()).await {
+                        rep.alerts_pushed = n;
+                    } else {
+                        // 判定成功但一个目标都没送达（通道未在线 / 无已绑定会话 /
+                        // 平台拒绝——微信 `-2` 是**账号级**出站惩罚（`07` R14：实测块长
+                        // 5–6 小时，共用同一 bot 凭据的其他实例流量也落在同一预算里；
+                        // 「被别处扫码顶号」是另一种码 `-14`，两者别混）：按 ADR-0011
+                        // 不重试，这批就此丢失，补救面只有留痕——2026-12-04 事故
+                        // （推送被服务端连拒而服务端日志零线索，只能翻 push_log
+                        // 才发现）起，留痕之外这里也要吼一声。逐目标原因与码的分类
+                        // 在宿主 `channel_push::push_to_bound` 的日志行里。
+                        tracing::warn!(
+                            n,
+                            "预警已落库但推送未送达任何目标（不重试，细节见 push_log）"
+                        );
+                    }
                 }
             }
         }
@@ -616,6 +632,14 @@ impl SchedulerCore {
         // 数字摘要，不向 IM 会话注入触发回合（robit 缺注入 API，见 R8）。
         if let Some(pusher) = &self.push_summary {
             rep.summary_pushed = Some(pusher(snap.clone()).await);
+            if rep.summary_pushed == Some(false) {
+                // 与预警批同纪律：不重试、不补发，但必须当天可见（2026-12-04 事故）。
+                // 快照已落库 = 数字真值在 `equity_snapshots`，界面可回查；丢的只是投递。
+                tracing::warn!(
+                    date = %today,
+                    "盘后摘要已落快照但推送未送达任何目标（不重试，细节见 push_log）"
+                );
+            }
         }
     }
 }
@@ -668,6 +692,11 @@ fn log_tick(rep: &TickReport) {
             polled = rep.polled,
             updated = rep.quotes_updated,
             alerts = rep.new_alerts.len(),
+            // 推送送达面（2026-12-04 事故补）：`alerts > 0` 而 `pushed = 0` 就是
+            // 「判到了、落库了、一条没送到」——此前这个事实只存在于 push_log，
+            // 服务端日志零线索，全天的推送丢失要等到用户来问才发现。
+            pushed = rep.alerts_pushed,
+            summary_pushed = ?rep.summary_pushed,
             snapshot = rep.snapshot_written,
             review = ?rep.review_ok,
             notes = %rep.notes.join("；"),

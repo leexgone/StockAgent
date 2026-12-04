@@ -19,6 +19,13 @@
 //! 纪律（ADR-0011 后果段）：送达失败如实记、**不自动重试**（调度器同日去重已
 //! 定格，失败的可补救面就是留痕本身，与「受理 ≠ 完成」同纪律）；未在线/无绑定
 //! 同样留痕不装送达。锁内只 clone 句柄，await 在锁外（跨 await 持锁禁止）。
+//!
+//! **留痕之外必须吼日志**（2026-12-04 补）：push_log 是审计真值、不是发现面——
+//! 那天微信主动推送被服务端 `errcode=-2` 连拒（全量 push_log 复核：当天 09:25 起
+//! 五次全 ❌ 跨 6 小时），服务端日志零线索（robit-wechat 的同名 warn 又被日志
+//! 白名单吞掉，见 `07` R3 补记），丢失直到用户来问才被发现。故本文件对
+//! 「无目标 / 未在线 / 平台拒绝（并区分 `-2` 类可重试码与永久失败）」四种结局
+//! 逐目标 info/warn，且**留痕文本逐位不变**（契约样例与审计口径不动）。
 
 use std::future::Future;
 use std::pin::Pin;
@@ -96,6 +103,14 @@ pub async fn push_to_bound<T: PlatformAdapter>(
         }
     };
     if targets.is_empty() {
+        // 无目标也是事故面：此前这一支只在 push_log 落一行、服务端日志完全静默
+        // （2026-12-04：解绑/重绑窗口内的推送就这样无声消失）
+        tracing::warn!(
+            channel,
+            kind,
+            subject,
+            "推送无目标：该通道没有已绑定会话，本条不发（已留痕 push_log）"
+        );
         let _ = zimu_agent::lock(store).insert_push_log(
             &crate::chat_record::ts_now(),
             channel,
@@ -115,14 +130,63 @@ pub async fn push_to_bound<T: PlatformAdapter>(
     // ——剥掉这个排版尾部换行（非内容截断）：预警/摘要消息字节钉逐位不变
     // （旧 clip_by_lines 的 lines() 重构曾隐式剥掉它），IM 消息也不带多余尾空行。
     let body = projected.trim_end_matches('\n');
+    // TRACE 面（`[app] log_level = "trace"` 才出）：出站前的自变量。**正文不落日志**
+    // ——含持仓数字，日志不是它的去处（留痕侧 push_log 也只落 subject 与 chat_id）；
+    // 分段与最终长度守卫发生在 robit adapter，段级细节在那一侧的日志里（R16/R17）。
+    tracing::trace!(
+        channel,
+        kind,
+        subject,
+        targets = targets.len(),
+        text_len = body.chars().count(),
+        max_len = caps.max_message_length,
+        "推送准备出站（分段与长度守卫归 robit adapter）"
+    );
     let mut any = false;
     for t in targets {
-        let (ok, note): (bool, String) = match active.send(&t.chat_id, body).await {
-            None => (false, "通道未在线（发送放弃）".into()),
-            Some(Ok(_)) => (true, "已送达".into()),
-            Some(Err(e)) => (false, format!("发送失败：{e}")),
+        // 三分类如实：None = 通道不在线；Ok = 平台受理；Err 再分**可重试**（`-2` 类，
+        // `is_rate_limited()` 的判据，robit R14 W3 的类型化上报）与永久失败。
+        // **留痕文本逐位不变**（push_log 是审计真值、契约样例钉着），
+        // 变的只有日志分级——2026-12-04 推送被 -2 拒绝时，服务端日志零线索。
+        let (ok, note, transient) = match active.send(&t.chat_id, body).await {
+            None => (false, "通道未在线（发送放弃）".to_string(), false),
+            Some(Ok(_)) => (true, "已送达".to_string(), false),
+            Some(Err(e)) => {
+                let transient = e.is_rate_limited();
+                (false, format!("发送失败：{e}"), transient)
+            }
         };
         any |= ok;
+        if ok {
+            tracing::info!(channel, kind, subject, chat_id = %t.chat_id, "推送已送达");
+        } else if transient {
+            // `is_rate_limited()` 只说明「robit 把它归为瞬态可重试」，**不等于真是限流**。
+            // 同码 `errcode=-2 prepare failed` 的已知触发是**账号级**的：块长实测 5–6 小时
+            // （12-02 自 10:15 起六连败、12-04 自 09:25 起五连败），且**共用同一 bot 凭据的
+            // 其他实例（调试环境）的出站也计入同一预算**——12-04 生产自己只有 5 次单发，
+            // 远够不到 R14 的触发线（34 秒 18 条），所以第一嫌疑是第二实例的流量。
+            // **别和「被别处扫码顶号」混为一谈**：顶号的指纹是日志里先出现三条
+            // `errcode=-14` ERROR + `Platform disconnected`（12-02 17:29 实证，67 分钟后
+            // 探测到新 token 自动重建），与 -2 完全不同码；12-04 全天零 -14 ⇒ 非顶号。
+            tracing::warn!(
+                channel,
+                kind,
+                subject,
+                chat_id = %t.chat_id,
+                transient = true,
+                "推送被平台拒绝（-2 类，账号级出站惩罚；先查是否有第二实例共用该 bot 凭据——\
+                 真顶号的指纹是 -14 那组 ERROR，不是本码；按 ADR-0011 不重试，本条仅留痕 push_log）"
+            );
+        } else {
+            tracing::warn!(
+                channel,
+                kind,
+                subject,
+                chat_id = %t.chat_id,
+                detail = %note,
+                "推送未送达（按 ADR-0011 不重试，仅留痕 push_log）"
+            );
+        }
         if let Err(e) = zimu_agent::lock(store).insert_push_log(
             &crate::chat_record::ts_now(),
             channel,

@@ -194,6 +194,10 @@ async fn run_once(
     })?;
     credential_gate(&wx_cfg)?;
     let token_used = wx_cfg.bot_token.clone();
+    // 非凭据字段留副本供启动日志（`wx_cfg` 随后 move 进 connect）——**bot_token 只
+    // 取副本供终态比对，永不入日志**；节流与 typing 是排查出站问题的第一变量
+    let throttle = wx_cfg.rate_limit.clone();
+    let typing_on = wx_cfg.typing;
 
     // 连接层自带 poll supervisor（模块头），connect 只负责首连建立
     let adapter = WechatPlatformAdapter::connect(wx_cfg, shutdown.clone())
@@ -217,6 +221,21 @@ async fn run_once(
     tracing::info!(
         "微信通道已连接（iLink Bot）：会话按 chat_id 独立（拍板①），入站过绑定白名单（拍板⑤），\
          与 QQ 共 robit.db 按 source 隔离（ADR-0017 D2）"
+    );
+    // 出站预算在启动面可见（2026-12-04 事故补）：微信 `errcode=-2` 反刷是**账号级、
+    // 由出站密度触发**（`07` R14），排查时第一个要排除的就是「当前生效的节流参数是哪组」
+    // ——此前只能翻卷内 config 猜。robit-wechat 自己的冷却恢复 info 不在宿主日志
+    // 白名单里同样静默（`07` R3 补记），宿主侧因此留一行确定可见的锚点。
+    // **只打非凭据字段**（`bot_token` 的副本仅用于终态探测比对，永不入日志）。
+    tracing::info!(
+        throttle_enabled = throttle.enabled,
+        min_interval_ms = throttle.min_interval.as_millis(),
+        window_sends = throttle.window_sends,
+        window_secs = throttle.window_len.as_secs(),
+        cooldown_secs = throttle.cooldown.as_secs(),
+        max_wait_ms = throttle.max_wait.as_millis(),
+        typing = typing_on,
+        "微信通道出站预算（[channels.wechat_bot.rate_limit] 生效值）"
     );
 
     // 与关停令牌赛跑：manager.run 自身收 CancellationToken（返回 Ok），这里再兜一层。

@@ -281,6 +281,23 @@ async fn shutdown_signal(
     let _ = sse.send(true);
 }
 
+/// 日志放行的 target 清单（`build_log_filter` 的 host_targets，单一真值）。
+///
+/// **平台 crate 必须点名**：robit-ai 的 `build_log_filter` 只硬编码放行
+/// `robit_agent` / `robit_chatbot` / `robit_ai` 三个 target，而 EnvFilter 对没有
+/// 匹配 directive 的 target 默认**只放行 ERROR**——于是 `robit_wechat` 的
+/// -2 反刷事故 warn、poll loop 重启 warn、出站冷却恢复 info 全部静默
+/// （2026-12-04 事故：微信推送被服务端连拒，日志里一条线索都没有）。
+/// robit 每新增一个平台 crate（飞书等），这里必须同步——守卫测试
+/// `log_targets_cover_platform_crates` 把这条钉住（`07` R3 补记）。
+const LOG_TARGETS: &[&str] = &[
+    "zimu_server",
+    "zimu_agent",
+    "zimu_market",
+    "robit_wechat",
+    "robit_qq",
+];
+
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
     // Agent 的工作目录 = 启动目录（会话库/记忆写 <cwd>/.robit/，已 gitignore），
@@ -292,7 +309,10 @@ async fn main() -> anyhow::Result<()> {
     // robit 文件日志层（log_file 未启用/打开失败返回 None，Option 自身实现 Layer
     // 可直接 with）+ build_log_filter 声明宿主 workspace crate 清单——zimu_agent
     // （调度器/工具）与 zimu_market（适配器）不再靠 additional_directives 手拼
-    // "{crate}={level}" 字符串放行（旧 R3 痛点：不显式放行就被静默吞掉）。
+    // "{crate}={level}" 字符串放行（旧 R3 痛点：不显式放行就被静默吞掉）。清单
+    // 见 `LOG_TARGETS`：**IM 平台 crate 也在内**（robit-ai 的内置白名单只有
+    // robit_agent/chatbot/ai，未点名的 target 默认只剩 ERROR——2026-12-04 微信
+    // 出站被服务端连拒而日志零线索，就是这个盲区付的代价，`07` R3 补记）。
     // 无 robit 配置（load_config Err）时 app_config = None：filter 退 info 默认、
     // 文件层为 None——服务照常起，不再需要「二选一」分支。
     // 配置加载与 Agent 启动拆开（P4-T6）：store/market 先于 Agent 装配——
@@ -318,11 +338,7 @@ async fn main() -> anyhow::Result<()> {
         )
         .expect("hardcoded log timestamp format is valid"),
     );
-    let filter = robit_ai::build_log_filter(
-        app_config,
-        &["zimu_server", "zimu_agent", "zimu_market"],
-        &["tower_http=debug"],
-    );
+    let filter = robit_ai::build_log_filter(app_config, LOG_TARGETS, &["tower_http=debug"]);
     let file_layer = robit_ai::log_file_layer(app_config, &working_dir, filter.clone());
     tracing_subscriber::registry()
         .with(tracing_subscriber::fmt::layer().with_timer(console_timer).with_filter(filter))
@@ -497,6 +513,10 @@ async fn main() -> anyhow::Result<()> {
             // 发 + 逐目标 push_log 留痕；文案在 combine 闭包内组装恰一次
             // （数字 = 落库原值不现编）。
             let (push_alert, push_summary) = if push_channels.is_empty() {
+                // 未接推送是降级语义（快照照写、预警照落库），但必须说出口：否则
+                // 「alerts 表有行、push_log 零行」这种形态事后无从分辨是通道没启用
+                // 还是推送全失败（2026-12-04 事故排查踩的就是这种不可分辨）
+                tracing::warn!("未启用任何 IM 通道：预警与盘后摘要推送不接线（调度器照判定落库）");
                 (None, None)
             } else {
                 (
@@ -678,5 +698,42 @@ mod tests {
             .collect();
         keys.sort_unstable();
         assert_eq!(keys, vec!["files", "text"], "chat_upload 解析的字段名须与契约一致");
+    }
+
+    /// 日志白名单必须覆盖 IM 平台 crate（2026-12-04 事故守卫，`07` R3 补记）：
+    /// robit-ai `build_log_filter` 内置只放行 `robit_agent/robit_chatbot/robit_ai`，
+    /// EnvFilter 对未点名的 target 默认只剩 ERROR——`robit_wechat` 的 -2 反刷
+    /// 事故 warn、poll loop 重启 warn、出站冷却恢复 info 全部静默。那天微信
+    /// 推送被服务端连拒，日志里一条线索都没有，只能翻 push_log。
+    /// RUST_LOG 在场时 build_log_filter 整体让位给环境变量（非本测试要钉的面），
+    /// 那种情况只断清单本身。
+    #[test]
+    fn log_targets_cover_platform_crates() {
+        use crate::LOG_TARGETS;
+        for t in [
+            "zimu_server",
+            "zimu_agent",
+            "zimu_market",
+            "robit_wechat",
+            "robit_qq",
+        ] {
+            assert!(
+                LOG_TARGETS.contains(&t),
+                "LOG_TARGETS 缺 {t}：该 crate 的 warn 会被日志白名单吞掉（新增平台 crate 必须同步这里）"
+            );
+        }
+        if std::env::var("RUST_LOG").is_ok() {
+            return;
+        }
+        let filter = robit_ai::build_log_filter(None, LOG_TARGETS, &["tower_http=debug"]);
+        let directives = filter.to_string();
+        assert!(
+            directives.contains("robit_wechat=info"),
+            "robit_wechat 未进 EnvFilter：微信出站诊断会被静默吞掉 → {directives}"
+        );
+        assert!(
+            directives.contains("robit_qq=info"),
+            "robit_qq 未进 EnvFilter：QQ 通道诊断会被静默吞掉 → {directives}"
+        );
     }
 }
