@@ -7,10 +7,13 @@
 //! 1:1 私聊（chat_id 恒 `private:{ilink_user_id}`）。登录 = 部署侧 CLI
 //! `robit-wechat -w <backend> login`（**停服约定**，D3：state save 非原子 +
 //! 运行中无互斥，健康期并发登录会覆盖新 token；失效态 adapter 静默，不停服安全）。
-//! 出站反刷（R14/robit 0.4.0）：adapter 内置账号级发送节流（throttle 模块，
+//! 出站反刷（R14/robit 0.4.0）：adapter 内置**本进程**发送节流（throttle 模块，
 //! 微信缺省启用：最小间隔 2s、窗口 10 条/180s、-2 冷却 120s，快照随
 //! wechat-state.json 持久化跨重启）——宿主 `push_to_bound` 直调 adapter 自动受护，
 //! 子木零适配；-2 瞬态限流码经 `AgentError::RateLimited` 类型化上报。
+//! 本地节流与服务端惩罚是两回事：本地节流只管这一个进程，**服务端 -2 惩罚跨进程
+//! 存续**（计数键未证实，`07` R20）；自 robit 0.11.0 起可用
+//! `WechatPlatformAdapter::outbound_state()` 读「现在能不能推、还冷却多久」。
 //!
 //! 生命周期两层 + 一个终态分支，**职责不同不要混**：
 //! - `WechatPlatformAdapter` **自带 poll supervisor**（robit-wechat platform.rs:378，
@@ -222,10 +225,12 @@ async fn run_once(
         "微信通道已连接（iLink Bot）：会话按 chat_id 独立（拍板①），入站过绑定白名单（拍板⑤），\
          与 QQ 共 robit.db 按 source 隔离（ADR-0017 D2）"
     );
-    // 出站预算在启动面可见（2026-12-04 事故补）：微信 `errcode=-2` 反刷是**账号级、
-    // 由出站密度触发**（`07` R14），排查时第一个要排除的就是「当前生效的节流参数是哪组」
-    // ——此前只能翻卷内 config 猜。robit-wechat 自己的冷却恢复 info 不在宿主日志
-    // 白名单里同样静默（`07` R3 补记），宿主侧因此留一行确定可见的锚点。
+    // 出站预算在启动面可见（2026-12-04 事故补）：微信 `errcode=-2` 是由出站密度
+    // 触发的服务端惩罚（`07` R14/R20：计数键未证实，本地节流只约束本进程），排查时
+    // 第一个要排除的就是「当前生效的节流参数是哪组」——此前只能翻卷内 config 猜。
+    // robit 0.11.0 起平台 crate 进了日志白名单（`07` R3 补记已闭环），adapter 自己
+    // 那条 `Restored WeChat outbound cooldown` 如今也落进同一份文件；本行仍是宿主侧
+    // 确定锚点（打的是配置生效值，与冷却状态、robit 版本无关）。
     // **只打非凭据字段**（`bot_token` 的副本仅用于终态探测比对，永不入日志）。
     tracing::info!(
         throttle_enabled = throttle.enabled,

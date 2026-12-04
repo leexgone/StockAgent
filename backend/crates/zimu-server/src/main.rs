@@ -283,13 +283,14 @@ async fn shutdown_signal(
 
 /// 日志放行的 target 清单（`build_log_filter` 的 host_targets，单一真值）。
 ///
-/// **平台 crate 必须点名**：robit-ai 的 `build_log_filter` 只硬编码放行
-/// `robit_agent` / `robit_chatbot` / `robit_ai` 三个 target，而 EnvFilter 对没有
-/// 匹配 directive 的 target 默认**只放行 ERROR**——于是 `robit_wechat` 的
-/// -2 反刷事故 warn、poll loop 重启 warn、出站冷却恢复 info 全部静默
-/// （2026-12-04 事故：微信推送被服务端连拒，日志里一条线索都没有）。
-/// robit 每新增一个平台 crate（飞书等），这里必须同步——守卫测试
-/// `log_targets_cover_platform_crates` 把这条钉住（`07` R3 补记）。
+/// **平台 crate 在这里点名是双保险，不是唯一防线**：robit 0.11.0 起
+/// `build_log_filter` 内置白名单已含 `robit_wechat` / `robit_qq`，另加一条
+/// `robit` 前缀指令兜住后续新增平台 crate（`07` R3 补记的落点）。而 EnvFilter
+/// 对没有匹配 directive 的 target 默认**只放行 ERROR**——0.11.0 之前
+/// `robit_wechat` 的 -2 反刷事故 warn、poll loop 重启 warn、出站冷却恢复 info
+/// 全部静默（2026-12-04 事故：微信推送被服务端连拒，日志里一条线索都没有）。
+/// 显式列出仍留着，图两件事：读日志的人一眼看见放了谁；上游白名单再被删时
+/// 守卫测试 `log_targets_cover_platform_crates` 两面都断（自家清单 + 上游默认）。
 const LOG_TARGETS: &[&str] = &[
     "zimu_server",
     "zimu_agent",
@@ -310,9 +311,10 @@ async fn main() -> anyhow::Result<()> {
     // 可直接 with）+ build_log_filter 声明宿主 workspace crate 清单——zimu_agent
     // （调度器/工具）与 zimu_market（适配器）不再靠 additional_directives 手拼
     // "{crate}={level}" 字符串放行（旧 R3 痛点：不显式放行就被静默吞掉）。清单
-    // 见 `LOG_TARGETS`：**IM 平台 crate 也在内**（robit-ai 的内置白名单只有
-    // robit_agent/chatbot/ai，未点名的 target 默认只剩 ERROR——2026-12-04 微信
-    // 出站被服务端连拒而日志零线索，就是这个盲区付的代价，`07` R3 补记）。
+    // 见 `LOG_TARGETS`：**IM 平台 crate 也在内**（robit 0.11.0 起内置白名单已放行
+    // 平台 crate，这里点名是双保险与显式表意；未点名的 target 默认只剩 ERROR——
+    // 2026-12-04 微信出站被服务端连拒而日志零线索，就是那个盲区付的代价，
+    // `07` R3 补记）。
     // 无 robit 配置（load_config Err）时 app_config = None：filter 退 info 默认、
     // 文件层为 None——服务照常起，不再需要「二选一」分支。
     // 配置加载与 Agent 启动拆开（P4-T6）：store/market 先于 Agent 装配——
@@ -326,7 +328,8 @@ async fn main() -> anyhow::Result<()> {
         .and_then(|ctx| ctx.max_media_bytes)
         .unwrap_or(robit_agent::context::DEFAULT_MAX_MEDIA_BYTES);
     // 控制台层时间戳 = 服务器本地时间（与 robit 文件层同源）：robit 的本地时间
-    // 逻辑是通用的，log_file_layer 已生效（文件日志带本地偏移、本地午夜切文件）；
+    // 逻辑是通用的，log_file_layer 已生效（文件日志带本地偏移；**本地午夜切文件**
+    // 自 robit 0.11.0 才成真——此前文件名在建层时算一次、用到进程结束，`07` R21）；
     // 控制台层是宿主自组的，tracing-subscriber 缺省计时器为 UTC——这里复用 robit
     // 公开 local_utc_offset()（取不到偏移回退 UTC 并告警）+ 与 robit local_timer
     // 同格式的 OffsetTime，控制台/文件时间戳逐位一致。NAS 容器 TZ=Asia/Shanghai
@@ -700,11 +703,11 @@ mod tests {
         assert_eq!(keys, vec!["files", "text"], "chat_upload 解析的字段名须与契约一致");
     }
 
-    /// 日志白名单必须覆盖 IM 平台 crate（2026-12-04 事故守卫，`07` R3 补记）：
-    /// robit-ai `build_log_filter` 内置只放行 `robit_agent/robit_chatbot/robit_ai`，
-    /// EnvFilter 对未点名的 target 默认只剩 ERROR——`robit_wechat` 的 -2 反刷
-    /// 事故 warn、poll loop 重启 warn、出站冷却恢复 info 全部静默。那天微信
-    /// 推送被服务端连拒，日志里一条线索都没有，只能翻 push_log。
+    /// 日志白名单必须覆盖 IM 平台 crate（2026-12-04 事故守卫，`07` R3 补记）。
+    /// 钉两面：① 自家清单点名（`LOG_TARGETS` 漏一个，那个 crate 的 warn 就静默）；
+    /// ② robit 0.11.0 起的**上游默认值**——不点名平台 crate 也放行，这是框架侧
+    /// 补上的洞。两面都断的理由：EnvFilter 对未点名的 target 默认只剩 ERROR，
+    /// 那天微信推送被服务端连拒，日志里一条线索都没有，只能翻 push_log。
     /// RUST_LOG 在场时 build_log_filter 整体让位给环境变量（非本测试要钉的面），
     /// 那种情况只断清单本身。
     #[test]
@@ -734,6 +737,20 @@ mod tests {
         assert!(
             directives.contains("robit_qq=info"),
             "robit_qq 未进 EnvFilter：QQ 通道诊断会被静默吞掉 → {directives}"
+        );
+        // ② 上游默认值：宿主不点名平台 crate 时，robit 自己的白名单 + `robit`
+        // 前缀兜底应当放行。断的是 robit 侧回归（07 R3 补记已闭环，别让它在
+        // 下一次升级里悄悄退回去）。
+        let upstream = robit_ai::build_log_filter(None, &["zimu_server"], &[]).to_string();
+        for t in ["robit_wechat", "robit_qq"] {
+            assert!(
+                upstream.contains(&format!("{t}=info")),
+                "robit 内置白名单不再放行 {t}：升级请回看 07 R3 补记 → {upstream}"
+            );
+        }
+        assert!(
+            upstream.contains("robit=info"),
+            "robit 的 `robit` 前缀兜底指令不见了：后续新增平台 crate 会重新变哑 → {upstream}"
         );
     }
 }

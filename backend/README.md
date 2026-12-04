@@ -68,15 +68,16 @@ read/bash 自动解析，ADR-0014）。落盘卫生规则复刻 robit-agent medi
 （R12 诉求上游公开）；axum 因此启用 `multipart` feature。
 
 QQ IM 通道（P7-T2/T5，ADR-0011）：`[zimu.channels].qq = true` 时 zimu-server 内
-挂 `ChatbotManager<BoundOnly<QqPlatformAdapter>>`（robit-chatbot 0.10.0 库面消费，
+挂 `ChatbotManager<BoundOnly<QqPlatformAdapter>>`（robit-chatbot 库面消费，版本真值在
+`Cargo.toml`；
 robit-qq 二进制不复用）——缺省停用 fail-closed；入站过绑定白名单（`channel_bindings`
 表，未绑定静默丢弃 + 日志留 chat_id），出站推送（T6：预警 + 15:05 净值摘要，
 文案过 QQ markdown 清洗、逐目标 push_log）；重连归 adapter 内置 supervisor，
 宿主循环只兜残余退出。health 透出 `qq_online`。
 
 微信 IM 通道（P6-T2，ADR-0017 / C4 关闭）：`[zimu.channels].wechat = true` 时挂
-`ChatbotManager<BoundOnly<WechatPlatformAdapter>>`（robit-wechat 0.10.0 库面消费；
-协议层 weixin-agent 已 in-crate vendored，子木不再见到该 crate）——
+`ChatbotManager<BoundOnly<WechatPlatformAdapter>>`（robit-wechat 库面消费，版本真值在
+`Cargo.toml`；协议层 weixin-agent 已 in-crate vendored，子木不再见到该 crate）——
 微信官方 **iLink AI Bot**（1:1 私聊，chat_id 恒 `private:{ilink_user_id}`；出站
 长轮询**无需公网回调**）。与 QQ 同 working_dir 共 robit.db，会话按
 `(chat_id, source, namespace)` 隔离（R8④ 收口，不拆目录——人格/记忆跨通道同源）；
@@ -412,7 +413,21 @@ COALESCE 语义——`None` 字段保持原值（数据层配置的 ETF `limit_p
 
 ## 运行 zimu-agent-cli（调试 REPL）
 
-robit 全家消费 crates.io 正式版 `0.10.0`（2026-12-02 发版，**R13⑦ 全链收口**：
+robit 全家消费 crates.io 正式版 `0.11.0`（2026-12-04 发版，**第九轮回路 R3 补记 / R21 /
+R20②⑥ 收口**：宿主侧日志可见性与出站诊断三组，**子木零接线**——三入口签名与返回类型
+未变、无新事件变体、无 trait 默认方法新增、`AgentError` Display 逐位不变（⇒ push_log
+留痕文本零漂移）、rusqlite 维持 0.43、`docs/api/openapi.json` 零动。两条行为变化都是
+本仓所求：① 未点名的 `robit_*` crate 由「只剩 ERROR」变为按 `[app] log_level` 放行
+（内置 `ROBIT_CRATES` 补 `robit_wechat` / `robit_qq` ＋ 一条 `robit` 前缀兜底；`LOG_TARGETS`
+点名自此是双保险，守卫测试两面都断）；② 文件日志按**本地日期真轮转**（自组
+`RotatingLogFile`，命名与清理规则不变、清理随每次轮转再跑）⇒ 按日期取日志自此可信。
+诊断面：`-2` 事故 warn 带七个字段（`recent_sends_in_window` 对 `window_sends`、
+`segments_sent` / `segments_total`、`context_token_present` 是布尔 ⇒ token 值在类型上
+落不了盘），`-14` 补 `context_token_peers` / `sync_buf_len` 并与 `-2` 并排成对照表，
+只读入口 `WechatPlatformAdapter::outbound_state()`（刻意不做成 trait 默认方法——失效
+形状与 R19 同族）。**`-2` 的计数键作用域仍未证实**（robit 探针 P-A–P-D 待做，`07` R20
+保持打开 ⇒ C23 的形态选择仍悬）。
+上一版 0.10.0（2026-12-02 发版，**R13⑦ 全链收口**：
 微信原生「正在输入」落地 + weixin-agent 协议层 in-crate vendored）。该版上游
 `robit-agent` / `robit-web` / `robit-qq` **源码零改动**（纯版本跟随）→ 子木无新事件
 变体要补穷举 match 臂、SSE wire 不变、robit.db 无迁移、`docs/api/openapi.json`
@@ -560,9 +575,11 @@ rusqlite 连带 0.43（与 robit 公共 API 交换 Connection/Error 类型须同
 透传链零 diff 获得长文分段，预警/摘要 Clip 形态 ≤cap 直通行为逐位不变）。
 上一版 0.4.0（子木第五轮移交 R14 落地，
 2026-11-20 发版，交接件 `robit/docs/robit-rfc-wechat-outbound-ratelimit.md`
-W1–W4 全收：robit-chatbot 通用 `throttle` 模块（账号级发送预算 = 最小间隔 +
+W1–W4 全收：robit-chatbot 通用 `throttle` 模块（**本进程**发送预算 = 最小间隔 +
 滑动窗口 + 冷却 + 快照持久化，微信缺省启用：2s 间隔 / 10 条·180s 窗口 /
--2 冷却 120s，快照随 wechat-state.json 跨重启）+ `AgentError::RateLimited`
+-2 冷却 120s，快照随 wechat-state.json 跨重启；该版自称「账号级预算」，0.11.0 起
+口径校准为「本地节流只管本进程、服务端惩罚跨进程存续且计数键未证实」，见 `07` R20）
++ `AgentError::RateLimited`
 （-2 瞬态码类型化，`#[non_exhaustive]`）+ `HintPolicy` 进度提示策略（微信缺省
 off）+ `send_message_best_effort` + 无编辑平台长回复分段不再静默截断。
 v0.3.1 同批：Ctrl+C 优雅退出重做——`ChatbotManager::run` 与双 adapter `connect`
@@ -675,7 +692,7 @@ fixtures，两边实现永不互相「对拍」，只对黄金向量。
 ## 目录
 
 ```text
-Cargo.toml                  workspace（robit crates 消费 crates.io 0.10.0 正式版 + robit-wechat，其余依赖版本与 robit workspace 对齐）
+Cargo.toml                  workspace（robit crates 消费 crates.io 正式版，当前 0.11.0；其余依赖版本与 robit workspace 对齐）
 crates/zimu-server/         主服务：health + 静态托管 + Agent SSE 会话 + 持仓录入/直接维护 API + 行情 API + 预警/快照/留痕 API + 建议留档 API + 自选 API + OpenAPI 契约（Ctrl+C 优雅关闭）
                             ├─ lib.rs            /api/* 业务路由装配（api_router + /api/openapi.json，集成测试同一入口）
                             ├─ main.rs           启动接线（store/market 先于 Agent 装配——工具与 HTTP 同句柄；调度器 spawn + 复盘回调接 WebBridge，P4-T7；robit 配置缺失时优雅降级；bin 侧契约键集单测）
