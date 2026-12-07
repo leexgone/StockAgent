@@ -3,18 +3,20 @@
 //! 同 working_dir 共 robit.db（会话按 `(chat_id, source="wechat", namespace)` 隔离，
 //! D2：R8④ 收口，不拆目录）、入站过绑定白名单（拍板⑤，装饰器零改动换词汇）。
 //!
-//! 渠道 = 微信官方 iLink AI Bot（robit-wechat 0.8.0）：出站长轮询无需公网回调，
+//! 渠道 = 微信官方 iLink AI Bot（robit-wechat 库面消费，版本真值在 `Cargo.toml`）：出站长轮询无需公网回调，
 //! 1:1 私聊（chat_id 恒 `private:{ilink_user_id}`）。登录 = 部署侧 CLI
 //! `robit-wechat -w <backend> login`（**停服约定**，D3：state save 非原子 +
 //! 运行中无互斥，健康期并发登录会覆盖新 token；失效态 adapter 静默，不停服安全）。
 //! 出站反刷（R14/robit 0.4.0）：adapter 内置**本进程**发送节流（throttle 模块，
 //! 微信缺省启用：最小间隔 2s、窗口 10 条/180s、-2 冷却 120s，快照随
 //! wechat-state.json 持久化跨重启）——宿主 `push_to_bound` 直调 adapter 自动受护，
-//! 子木零适配；-2 瞬态限流码经 `AgentError::RateLimited` 类型化上报。
+//! 子木零适配；`-2` 的类型化上报见下段——0.12.0 起分两族，不再一律 `RateLimited`。
 //! 本地节流与 `-2` 是两回事：本地节流只管这一个进程，而服务端 `ret=-2 prepare failed`
-//! 有**两族**（`07` R22）——主族是 `context_token` 过期（要主人先发一句话激活会话，
-//! 等与重启都无效），次族才是真突发反刷（等本地冷却）；自 robit 0.11.0 起可用
-//! `WechatPlatformAdapter::outbound_state()` 读本地窗口占用与冷却剩余。
+//! 有**两族**（`07` R22；robit 0.12.0 起按 errmsg 在**类型上**分开）——主族是
+//! `context_token` 过期（要主人先发一句话激活会话，等与重启都无效），次族才是真突发
+//! 反刷（等本地冷却）。两个读口刻意分开：`outbound_state()` 答"我能不能发"（窗口占用与
+//! 冷却剩余，0.11.0 起），`conversation_state(chat_id)` 答"这个人能不能收"（token 龄 +
+//! not-ready 闸门，0.12.0 起）——`07` C23③ 的补投判据取后者，不必再自建入站时刻。
 //!
 //! 生命周期两层 + 一个终态分支，**职责不同不要混**：
 //! - `WechatPlatformAdapter` **自带 poll supervisor**（robit-wechat platform.rs:378，

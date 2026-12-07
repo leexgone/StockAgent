@@ -7,6 +7,25 @@ version = "0.1.16"
 edition = "2021"
 
 # 共同演进（P2-T5 回路，见 docs/06-roadmap.md）：robit 全家消费 crates.io 正式版。
+# 0.12.0（2026-12-07）= 子木第十轮移交 R22 落地（需求件 robit
+# `docs/robit-rfc-outbound-error-families.md` + 同名 design 件记拍板）：`ret=-2` 不再
+# 整族当反刷——新 `AgentError::ConversationNotReady { reason }`（NeedsInbound /
+# SessionExpired / MalformedRequest）+ `is_conversation_not_ready()`，
+# `classify_reject(errcode, errmsg)` 按 errmsg 分族。**唯一宿主可见行为变更 =
+# `is_rate_limited()` 覆盖面收窄**（token 族自此返回 false ⇒ 宿主不再对它做"等一会儿
+# 再试"；`AgentError` 枚举 `#[non_exhaustive]`，加变体不破下游穷举 match）。robit 自查
+# 出更狠的一处：原 `map_send_error` 对任何 -2 一律起 120s 冷却 ⇒ 一次"该 peer token
+# 过期"会压停**整个进程**的出站预算（含此刻完全可写的其他会话）；现在只有突发族起冷却
+# （`reject_action` 决策表：窗口满 ⇒ 突发、窗口空 ⇒ 会话不可写，`prepare failed` 两族共用
+# 同一 errmsg 故本地窗口是仲裁输入）。新读口 `conversation_state(chat_id) ->
+# ConversationState { token_present, token_age, not_ready }`（会话面，与 `outbound_state()`
+# 预算面刻意分开）+ not-ready 闸门（新入站清除、`-14` 重登清空、**不持久化**，跨重启真值
+# 由 token 年龄承担）。三入口签名零变；`state.rs` 加平行 map `context_token_ms`
+# （serde default，旧 `wechat-state.json` 照常加载 ⇒ **NAS 不必重扫码**）；rusqlite 维持
+# 0.43、`openapi.json` 零动。**子木适配面一处**：`channel_push::push_to_bound` 的结局分类
+# 补 `ConversationNotReady` 臂——否则新族落到"永久失败"文案，丢掉"要主人先在微信发一句
+# 话激活会话"这句可执行指引；留痕 `detail` 文本随 Display 变（无 fixture 钉它：样例种子只含
+# "已送达"与注入说明），ADR-0011 不重试纪律不变。
 # 0.11.0（2026-12-04）= 子木第九轮移交的日志可见性与出站诊断三组全落地（需求件
 # robit `docs/robit-rfc-log-visibility-and-outbound-diagnostics.md`，本仓 `07`
 # R3 补记 / R21 / R20②⑥ 据此闭环或部分闭环）：`build_log_filter` 默认放行平台 crate
@@ -169,17 +188,17 @@ edition = "2021"
 # 升级版本前先想 robit 那边的节奏，约定见 CLAUDE.md；开发期可临时改回
 # git = "https://github.com/leexgone/robit", tag/rev = … 消费未发布改动。
 [workspace.dependencies]
-robit-ai = "0.11.0"
-robit-agent = "0.11.0"
-robit-web = "0.11.0"
+robit-ai = "0.12.0"
+robit-agent = "0.12.0"
+robit-web = "0.12.0"
 # PR3/T5 QQ 通道（ADR-0011）：robit-chatbot 平台无关基座（ChatbotManager/PlatformAdapter）
 # + robit-qq 平台 adapter（lib 面消费，二进制不复用）。
 # rusqlite 0.43 对齐由 robit-agent 传递依赖保证（libsqlite3-sys links 单例）。
-robit-chatbot = "0.11.0"
-robit-qq = "0.11.0"
+robit-chatbot = "0.12.0"
+robit-qq = "0.12.0"
 # P6-T2 微信通道（ADR-0017）：robit-wechat iLink Bot adapter（lib 面消费，
 # 登录走部署侧 CLI `robit-wechat login`，bin 不复用）。
-robit-wechat = "0.11.0"
+robit-wechat = "0.12.0"
 # [zimu.channels] 通道开关解析（拍板⑥）：robit 类型化 Config 不认识子木自有节、
 # 会静默忽略——子木侧对同一份 config.toml 做 raw 解析，两处读同一文件互不冲突。
 toml = "1.2"

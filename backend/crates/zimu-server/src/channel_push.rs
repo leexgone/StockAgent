@@ -24,8 +24,11 @@
 //! 那天微信主动推送被服务端 `errcode=-2` 连拒（全量 push_log 复核：当天 09:25 起
 //! 五次全 ❌ 跨 6 小时），服务端日志零线索（robit-wechat 的同名 warn 又被日志
 //! 白名单吞掉，见 `07` R3 补记），丢失直到用户来问才被发现。故本文件对
-//! 「无目标 / 未在线 / 平台拒绝（并区分 `-2` 类可重试码与永久失败）」四种结局
-//! 逐目标 info/warn，且**留痕文本逐位不变**（契约样例与审计口径不动）。
+//! 「无目标 / 未在线 / 平台拒绝」的结局逐目标 info/warn，且**留痕文本逐位不变**
+//! （契约样例与审计口径不动）。0.12.0 起 `-2` 的两族在 robit 的类型上就已分开
+//! （`07` R22：`ConversationNotReady` vs `RateLimited`），本文件的分支只把族别翻译成
+//! 宿主语言——因为「等一会儿就好」与「要主人先说一句话才解锁」是两种完全不同的处置，
+//! 混谈正是 12-04 那天所有补救设计失效的根因。
 
 use std::future::Future;
 use std::pin::Pin;
@@ -76,6 +79,37 @@ impl<T: PlatformAdapter> ActiveAdapter<T> {
         if let Ok(mut slot) = self.0.lock() {
             *slot = None;
         }
+    }
+}
+
+/// 单次出站的结局分类（`07` R22：robit 0.12.0 起 `-2` 在**类型上**分了族）。
+///
+/// 族别的实践价值只有一条：**这次失败能不能靠"等"治好**。`Limited` 等本地冷却即可，
+/// `NotReady` 等与重启都无效——只有该 peer 的新入站解锁（robit 侧同时挂了 not-ready
+/// 闸门，后续发送不再烧配额）。把两者混成一个"瞬态可重试"分支，就是 12-04 那种
+/// 「按 `retry_after` 设计的补救全部失效」的根因。
+enum SendOutcome {
+    /// 平台受理（`SendResult` 返回）。
+    Delivered,
+    /// 会话此刻不可写：`AgentError::ConversationNotReady`（`-2` 的会话族 / 会话过期 /
+    /// 请求体被拒），处置动作在 robit 的 `reason` 里，本仓只分流日志与留痕。
+    NotReady,
+    /// 突发限流：`AgentError::RateLimited`（真突发或 robit 本地预算排队失败）。
+    Limited,
+    /// 其他失败：含通道不在线（`ActiveAdapter` 放弃）与未分类平台错误。
+    Failed,
+}
+
+/// 错误 → 结局。**先判会话族**再判限流：0.12.0 起 `is_rate_limited()` 对会话族返回
+/// `false`，两条判据本不相交；顺序刻意如此——若上游哪天又让两者重叠，宁可报"要主人先
+/// 发一句话"这种可执行处置，也不要报"等一会儿"（后者会把人引向无效重试）。
+fn classify_send_error(e: &robit_agent::error::AgentError) -> SendOutcome {
+    if e.is_conversation_not_ready() {
+        SendOutcome::NotReady
+    } else if e.is_rate_limited() {
+        SendOutcome::Limited
+    } else {
+        SendOutcome::Failed
     }
 }
 
@@ -144,53 +178,66 @@ pub async fn push_to_bound<T: PlatformAdapter>(
     );
     let mut any = false;
     for t in targets {
-        // 三分类如实：None = 通道不在线；Ok = 平台受理；Err 再分**可重试**（`-2` 类，
-        // `is_rate_limited()` 的判据，robit R14 W3 的类型化上报）与永久失败。
-        // **留痕文本逐位不变**（push_log 是审计真值、契约样例钉着），
-        // 变的只有日志分级——2026-12-04 推送被 -2 拒绝时，服务端日志零线索。
-        let (ok, note, transient) = match active.send(&t.chat_id, body).await {
-            None => (false, "通道未在线（发送放弃）".to_string(), false),
-            Some(Ok(_)) => (true, "已送达".to_string(), false),
+        // 四结局如实（`07` R22 起）：受理 / 会话不可写 / 突发限流 / 其他失败（含通道不在线）。
+        // **留痕文本逐位不变**（push_log 是审计真值、契约样例钉着），变的只有日志分级与
+        // 分支文案——2026-12-04 那次「推送被 -2 拒绝而服务端日志零线索」付的代价，如今还要
+        // 再加一条：族别混谈（把"要主人先发消息"当成"等一会儿就好"）。
+        let (ok, note, outcome) = match active.send(&t.chat_id, body).await {
+            None => (false, "通道未在线（发送放弃）".to_string(), SendOutcome::Failed),
+            Some(Ok(_)) => (true, "已送达".to_string(), SendOutcome::Delivered),
             Some(Err(e)) => {
-                let transient = e.is_rate_limited();
-                (false, format!("发送失败：{e}"), transient)
+                let outcome = classify_send_error(&e);
+                (false, format!("发送失败：{e}"), outcome)
             }
         };
         any |= ok;
-        if ok {
-            tracing::info!(channel, kind, subject, chat_id = %t.chat_id, "推送已送达");
-        } else if transient {
-            // `is_rate_limited()` 只说明「robit 把它归为瞬态可重试」，**不等于真是限流**：
-            // 同码 `errcode=-2 prepare failed` 有**两族**（`07` R22，robit 按 errmsg 分族的
-            // 诉求已移交）。**① 会话过期**是主族——`context_token` 距上次入站太久（iLink
-            // 协议把 `ret:-2` 定为「参数错误 / 检查请求体」，社区实测「会话过期后连空 token
-            // 的文本也回 prepare failed」）。12-07 铁证：当日**第一条**出站（WARN 显示本地
-            // 窗口占用 1/10、无跨重启冷却）就被拒，19 分钟后用户入站、同 peer 发 3243 字节
-            // 成功，再点 `push_last`（走的正是主动面）亦成功 ⇒ 这一族**等与重启都无效**，
-            // 只有主人先在微信发一句话激活才行。**② 真突发反刷**（R14 那一族）：34 秒 18 条
-            // 那种密度才够到，等本地冷却即可。两族都不是顶号：顶号的指纹是三条
-            // `errcode=-14` ERROR + `Platform disconnected`（12-02 17:29 实证，67 分钟后
-            // 探测到新 token 自动重建），与 -2 完全不同码。
-            tracing::warn!(
-                channel,
-                kind,
-                subject,
-                chat_id = %t.chat_id,
-                transient = true,
-                "推送被平台拒绝（-2 同码两族：先查距上次入站多久——context_token 过期时重试与\
-                 重启都无效，需主人先在微信发一句话激活会话；只有当日本地窗口确实发满才可能是\
-                 突发反刷，那一族等冷却即可。真顶号的指纹是 -14 那组 ERROR，不是本码；\
-                 按 ADR-0011 不重试，本条仅留痕 push_log）"
-            );
-        } else {
-            tracing::warn!(
-                channel,
-                kind,
-                subject,
-                chat_id = %t.chat_id,
-                detail = %note,
-                "推送未送达（按 ADR-0011 不重试，仅留痕 push_log）"
-            );
+        match outcome {
+            SendOutcome::Delivered => {
+                tracing::info!(channel, kind, subject, chat_id = %t.chat_id, "推送已送达");
+            }
+            SendOutcome::NotReady => {
+                // `-2 / prepare failed` 的**主族**（12-07 真机定案，`07` R22）：该 peer 的
+                // `context_token` 距上次入站太久被服务端拒——iLink 协议把 `ret:-2` 定为
+                // 「参数错误 / 检查请求体」，社区实测「会话过期后连空 token 的文本也回
+                // prepare failed」。**等与重启都无效**：robit 0.12.0 起该 peer 挂 not-ready
+                // 闸门（新入站即清除），后续主动推送快速失败、不再烧发送配额。
+                // 用户侧唯一解 = 先在微信里说一句话。顶号是另一码（三条 `errcode=-14`
+                // ERROR + `Platform disconnected`，12-02 17:29 实证），别与本族混。
+                tracing::warn!(
+                    channel,
+                    kind,
+                    subject,
+                    chat_id = %t.chat_id,
+                    detail = %note,
+                    "推送未送达：会话此刻不可写（-2 会话族）——重试、重启、等冷却都无效，\
+                     需主人先在微信发一句话激活会话；按 ADR-0011 不补投，本条仅留痕 push_log"
+                );
+            }
+            SendOutcome::Limited => {
+                // 突发族（R14：34 秒 18 条那种密度）或 robit 本地预算排队失败，以及上游
+                // 对未识别 `errmsg` 的保守归类。这一族**等**本地冷却即可；窗口占用与真实
+                // 拒因看 robit 自己的 WARN（0.11.0 起带 `recent_sends_in_window` /
+                // `window_sends`，0.12.0 起再加 `context_token_age_secs`）。
+                tracing::warn!(
+                    channel,
+                    kind,
+                    subject,
+                    chat_id = %t.chat_id,
+                    detail = %note,
+                    "推送未送达（-2 突发族 / 本地预算冷却）：等冷却即可，逐目标拒因见 robit \
+                     WARN；按 ADR-0011 不重试，本条仅留痕 push_log"
+                );
+            }
+            _ => {
+                tracing::warn!(
+                    channel,
+                    kind,
+                    subject,
+                    chat_id = %t.chat_id,
+                    detail = %note,
+                    "推送未送达（按 ADR-0011 不重试，仅留痕 push_log）"
+                );
+            }
         }
         if let Err(e) = zimu_agent::lock(store).insert_push_log(
             &crate::chat_record::ts_now(),
@@ -459,6 +506,49 @@ mod tests {
         let rows = logs(&store);
         assert_eq!(rows.len(), 2, "两个目标各留一条失败痕");
         assert!(rows.iter().all(|r| !r.ok && r.detail.contains("发送失败")));
+    }
+
+    /// R22 分族守卫（robit 0.12.0 契约钉）：`-2` 的会话族不得再被当成"可重试的限流"，
+    /// 且留痕文本必须读得出族别（push_log 是审计真值，界面文案与 runbook 都靠它）。
+    /// 上游若哪天又合族（`is_rate_limited()` 重新覆盖会话族），这里先红，而不是等生产
+    /// 再一次次丢掉早晨的预警——2026-12-04 那天就是"等一会儿"的设计全部失效。
+    #[test]
+    fn send_outcome_splits_conversation_family_from_rate_limit() {
+        use robit_agent::error::{AgentError, NotReadyReason};
+        let not_ready = AgentError::ConversationNotReady {
+            reason: NotReadyReason::NeedsInbound,
+            message: "API error: errcode=-2, errmsg=prepare failed".to_string(),
+        };
+        assert!(
+            !not_ready.is_rate_limited(),
+            "会话族又落回 is_rate_limited()：补投与界面提示会被带去「等一会儿」"
+        );
+        assert!(not_ready.is_conversation_not_ready());
+        assert!(matches!(classify_send_error(&not_ready), SendOutcome::NotReady));
+
+        // 同族不同处置：`SessionExpired` 连"等入站"都治不好，但仍在会话面
+        let expired = AgentError::ConversationNotReady {
+            reason: NotReadyReason::SessionExpired,
+            message: "API error: errcode=-2, errmsg=unknown error".to_string(),
+        };
+        assert!(matches!(classify_send_error(&expired), SendOutcome::NotReady));
+
+        let limited = AgentError::RateLimited {
+            retry_after_secs: Some(120),
+            message: "burst".to_string(),
+        };
+        assert!(matches!(classify_send_error(&limited), SendOutcome::Limited));
+        assert!(matches!(
+            classify_send_error(&AgentError::InternalError("x".to_string())),
+            SendOutcome::Failed
+        ));
+
+        let detail = format!("发送失败：{not_ready}");
+        assert!(
+            detail.contains("conversation not ready")
+                && detail.contains("needs a new inbound message"),
+            "留痕 detail 丢了族别可读性：{detail}"
+        );
     }
 
     /// 复合 pusher：双通道 OR 语义（一边送达即 true）、空 vec false、文案恰一份

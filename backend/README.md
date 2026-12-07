@@ -413,7 +413,27 @@ COALESCE 语义——`None` 字段保持原值（数据层配置的 ETF `limit_p
 
 ## 运行 zimu-agent-cli（调试 REPL）
 
-robit 全家消费 crates.io 正式版 `0.11.0`（2026-12-04 发版，**第九轮回路 R3 补记 / R21 /
+robit 全家消费 crates.io 正式版 `0.12.0`（2026-12-07 发版，**第十轮回路 R22 闭环**：
+`ret=-2` 按 `errmsg` **分族**——需求件 `robit/docs/robit-rfc-outbound-error-families.md`
+由本仓 12-07 真机数据一手促成）。新 `AgentError::ConversationNotReady { reason }`
+（`NeedsInbound` / `SessionExpired` / `MalformedRequest`，变体不带 `non_exhaustive`——
+带上别的 crate 就无法构造，实测 `E0639`）+ `is_conversation_not_ready()`；
+**唯一宿主可见行为变更 = `is_rate_limited()` 覆盖面收窄**（会话族返回 `false`；
+`AgentError` 枚举本身 `#[non_exhaustive]` ⇒ 加变体不破下游穷举 match）。robit 自查出的
+更要一处：原 `map_send_error` 对**任何** `-2` 一律起 120s 冷却 ⇒ 一次"该 peer token 过期"
+压停整个进程的出站预算（含此刻完全可写的其他会话），现在只有突发族起冷却
+（`reject_action` 决策表；`prepare failed` 两族共用同一 errmsg，故本地窗口成为分类输入：
+窗口满 ⇒ 突发、窗口空 ⇒ 会话不可写）。读口两面刻意分开：`outbound_state()` 答"我能不能发"
+（0.11.0），新 `conversation_state(chat_id) -> ConversationState { token_present,
+token_age, not_ready }` 答"这个人能不能收"（0.12.0）；`state.rs` 加平行 map
+`context_token_ms`（serde default ⇒ 旧 `wechat-state.json` 照常加载、新字段缺失读作
+`None`，不把 unknown 报成 0；**NAS 不必重扫码**）。另加 not-ready 闸门（新入站清除、
+`-14` 重登清空、刻意不持久化）与多段部分失败 WARN 补 `chat_id`/`segments_*`
+（0.11.0 记的 R16 残留观察自此可分）。**子木适配面一处**：`channel_push` 的结局分类补
+`SendOutcome::NotReady` 臂 + 守卫测试 `send_outcome_splits_conversation_family_from_rate_limit`
+（否则新族落到"永久失败"文案，丢掉"要主人先发消息激活"这句可执行指引）；留痕 `detail`
+随 Display 变（无 fixture 钉该文本，样例种子只含"已送达"与注入说明），ADR-0011 不重试不变。
+上一版 0.11.0（2026-12-04 发版，**第九轮回路 R3 补记 / R21 /
 R20②⑥ 收口**：宿主侧日志可见性与出站诊断三组，**子木零接线**——三入口签名与返回类型
 未变、无新事件变体、无 trait 默认方法新增、`AgentError` Display 逐位不变（⇒ push_log
 留痕文本零漂移）、rusqlite 维持 0.43、`docs/api/openapi.json` 零动。两条行为变化都是
@@ -425,8 +445,8 @@ R20②⑥ 收口**：宿主侧日志可见性与出站诊断三组，**子木零
 `segments_sent` / `segments_total`、`context_token_present` 是布尔 ⇒ token 值在类型上
 落不了盘），`-14` 补 `context_token_peers` / `sync_buf_len` 并与 `-2` 并排成对照表，
 只读入口 `WechatPlatformAdapter::outbound_state()`（刻意不做成 trait 默认方法——失效
-形状与 R19 同族）。**`-2` 的计数键作用域仍未证实**（robit 探针 P-A–P-D 待做，`07` R20
-保持打开 ⇒ C23 的形态选择仍悬）。
+形状与 R19 同族）。**`-2` 的计数键作用域当时仍未证实**（该版配套的探针 P-A–P-D 建立在
+「-2 只有一族」之上，已被 0.12.0 判定作废——先分族，才谈得上测作用域；`07` R20 仍开）。
 上一版 0.10.0（2026-12-02 发版，**R13⑦ 全链收口**：
 微信原生「正在输入」落地 + weixin-agent 协议层 in-crate vendored）。该版上游
 `robit-agent` / `robit-web` / `robit-qq` **源码零改动**（纯版本跟随）→ 子木无新事件
@@ -692,7 +712,7 @@ fixtures，两边实现永不互相「对拍」，只对黄金向量。
 ## 目录
 
 ```text
-Cargo.toml                  workspace（robit crates 消费 crates.io 正式版，当前 0.11.0；其余依赖版本与 robit workspace 对齐）
+Cargo.toml                  workspace（robit crates 消费 crates.io 正式版，当前 0.12.0；其余依赖版本与 robit workspace 对齐）
 crates/zimu-server/         主服务：health + 静态托管 + Agent SSE 会话 + 持仓录入/直接维护 API + 行情 API + 预警/快照/留痕 API + 建议留档 API + 自选 API + OpenAPI 契约（Ctrl+C 优雅关闭）
                             ├─ lib.rs            /api/* 业务路由装配（api_router + /api/openapi.json，集成测试同一入口）
                             ├─ main.rs           启动接线（store/market 先于 Agent 装配——工具与 HTTP 同句柄；调度器 spawn + 复盘回调接 WebBridge，P4-T7；robit 配置缺失时优雅降级；bin 侧契约键集单测）
