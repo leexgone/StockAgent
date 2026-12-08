@@ -10,4 +10,4 @@ venv 里没有 dist-info（镜像内实测 `PackageNotFoundError`），故保留
 由 release.yml 的 version-guard 比对钉死漏改（`07` B21）。
 """
 
-__version__ = "0.1.16"
+__version__ = "0.1.17"
