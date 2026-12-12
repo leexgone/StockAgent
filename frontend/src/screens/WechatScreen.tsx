@@ -303,6 +303,7 @@ export default function WechatScreen() {
                 <div className="ctx-row"><span>登录</span><span className="v">部署侧停服运行 robit-wechat -w &lt;backend&gt; login（终端扫码）；token 失效后重扫，60s 内自动重建</span></div>
                 <div className="ctx-row"><span>网络</span><span className="v">出站长轮询 · 无需公网回调 / 内网穿透</span></div>
                 <div className="ctx-row"><span>推送窗口</span><span className="v">主动推送需该会话近期有过入站（协议限制），长时间未聊可能收不到</span></div>
+                <div className="ctx-row"><span>回合反馈</span><span className="v">回合进行中显示「正在输入」，回复或取消即灭（独立端点，不占消息额度）</span></div>
                 <div className="ctx-row"><span>启用开关</span><span className="v">[zimu.channels].wechat（服务器配置文件，缺省停用）</span></div>
               </div>
               <div className="cfg-group" data-od-id="config-feishu">
@@ -314,6 +315,7 @@ export default function WechatScreen() {
                 <div className="ctx-row"><span>登录</span><span className="v">无登录步骤 · 无扫码 · 无状态文件（应用令牌由服务自刷新）</span></div>
                 <div className="ctx-row"><span>网络</span><span className="v">出站长连接 · 无需公网回调 / 内网穿透</span></div>
                 <div className="ctx-row"><span>推送窗口</span><span className="v">主动推送不设新鲜度窗口，绑定即可达</span></div>
+                <div className="ctx-row"><span>回合反馈</span><span className="v">回合进行中在你那条消息上贴一枚表情徽章，结束自动撤掉（无输入状态端点，不占出站额度）</span></div>
                 <div className="ctx-row"><span>实例约束</span><span className="v">同一应用同一时刻只允许一个实例持有该凭据（多实例只有其一收到消息，不广播）</span></div>
                 <div className="ctx-row"><span>启用开关</span><span className="v">[zimu.channels].feishu（服务器配置文件，缺省停用）</span></div>
               </div>
@@ -323,6 +325,7 @@ export default function WechatScreen() {
                 </div>
                 <div className="ctx-row"><span>凭据与网络</span><span className="v">app_id + app_secret 存服务器配置文件与环境变量 · 出站 WS 网关，无需公网回调</span></div>
                 <div className="ctx-row"><span>登录</span><span className="v">无登录步骤（缺省停用；开关 [zimu.channels].qq）</span></div>
+                <div className="ctx-row"><span>回合反馈</span><span className="v">无输入状态指示（官方 Bot 无对应接口），进度提示作独立文本消息发出</span></div>
               </div>
             </div>
           </section>

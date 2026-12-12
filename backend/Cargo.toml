@@ -7,6 +7,23 @@ version = "0.1.17"
 edition = "2021"
 
 # 共同演进（P2-T5 回路，见 docs/06-roadmap.md）：robit 全家消费 crates.io 正式版。
+# 0.14.0（2026-12-12）= 飞书回合回执表情到货（`07` R24 框架侧收口，ADR-0033 补记三）：
+# 本仓**零改动即亮灯**——唯一宿主可见变化是 `PlatformCaps::feishu().supports_typing`
+# false → true（robit CHANGELOG 按 C13 记为行为变更）。飞书开放平台**没有** typing 端点
+# （官方 im/v1 方法列表逐条核对过），所以 `set_typing` 在这一端渲染成**触发本轮那条消息上
+# 的一枚表情回复**：回合开始 `POST /im/v1/messages/{id}/reactions`（缺省 `Typing`）、回合
+# 结束按 POST 回来的 `reaction_id` `DELETE`（官方限制"只能删自己加的"，没有按 emoji 名撤
+# 的写法）。`PlatformAdapter` **无新方法**，`BoundOnly` 的 typing 两条转发（ADR-0032）本就
+# 在位 ⇒ 本批只补一枚 caps 钉子守住「框架宣称 + 装饰器不改宣称」两面（`feishu_channel.rs`）。
+# 与微信原生 typing 的两点语义差别要记：这枚徽章**不会自己过期**（框架侧靠 `typing_hold_secs`
+# 缺省 600s TTL + 优雅下线清扫兜底；硬 kill / 断电仍留残留，根治挂在 robit roadmap），
+# 且它是会话内可见的**消息装饰**而非输入框临时态。权限零新增（`im:message` 单独就够加/撤，
+# robit 真机实测确认）、不占 per-chat 发送额度（reactions 是第四个配额域）。
+# 新配置键三个（`[channels.feishu_bot]`）：`typing`（缺省**开**）/ `typing_emoji`（缺省
+# `Typing`；官方表大小写混排，`TYPING` 不是合法值）/ `typing_hold_secs`（缺省 600，0 = 不过期）；
+# 装饰性配置错值只 WARN 回落缺省、不挡启动。编译连带一条：`FeishuConfig` 多三个 pub 字段
+# 且无 `Default` ⇒ 本仓测试夹具的字面量构造点补字段（"测试配置结构体补字段"那条典型形状）。
+# 依赖面**零漂移**：`Cargo.lock` 的 diff 是 7 对纯 version + checksum 行，rusqlite 仍 0.43。
 # 0.13.0（2026-12-11）= 飞书前端到货（`07` R23 框架侧收口，接入方案 ADR-0033 / `06`
 # P7-T29）：新 crate `robit-feishu`（第三个平台前端，长连接事件模式收事件、卡片 JSON 2.0
 # 回复 + 回合内 `PATCH` 整卡原地编辑、`event_id` 幂等去重、两个独立节流面）。对本仓的
@@ -200,21 +217,21 @@ edition = "2021"
 # 升级版本前先想 robit 那边的节奏，约定见 CLAUDE.md；开发期可临时改回
 # git = "https://github.com/leexgone/robit", tag/rev = … 消费未发布改动。
 [workspace.dependencies]
-robit-ai = "0.13.0"
-robit-agent = "0.13.0"
-robit-web = "0.13.0"
+robit-ai = "0.14.0"
+robit-agent = "0.14.0"
+robit-web = "0.14.0"
 # PR3/T5 QQ 通道（ADR-0011）：robit-chatbot 平台无关基座（ChatbotManager/PlatformAdapter）
 # + robit-qq 平台 adapter（lib 面消费，二进制不复用）。
 # rusqlite 0.43 对齐由 robit-agent 传递依赖保证（libsqlite3-sys links 单例）。
-robit-chatbot = "0.13.0"
-robit-qq = "0.13.0"
+robit-chatbot = "0.14.0"
+robit-qq = "0.14.0"
 # P6-T2 微信通道（ADR-0017）：robit-wechat iLink Bot adapter（lib 面消费，
 # 登录走部署侧 CLI `robit-wechat login`，bin 不复用）。
-robit-wechat = "0.13.0"
+robit-wechat = "0.14.0"
 # P7-T29 飞书通道（ADR-0033）：robit-feishu 长连接 adapter（lib 面消费，bin 不复用）。
 # 与 QQ/微信不同——**无扫码登录、无 state 文件**，凭据只有 `[channels.feishu_bot]`
 # app_id/app_secret（租户 token 由框架缓存自刷新），故镜像内不需要它的 CLI。
-robit-feishu = "0.13.0"
+robit-feishu = "0.14.0"
 # [zimu.channels] 通道开关解析（拍板⑥）：robit 类型化 Config 不认识子木自有节、
 # 会静默忽略——子木侧对同一份 config.toml 做 raw 解析，两处读同一文件互不冲突。
 toml = "1.2"

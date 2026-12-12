@@ -195,6 +195,12 @@ async fn run_once(
     let domain = fs_cfg.domain.clone();
     let throttle = fs_cfg.throttle.clone();
     let edit_min_interval_ms = fs_cfg.edit_min_interval.as_millis();
+    // 回执表情（robit 0.14.0 的 `07` R24）生效值：键面用配置里的原名，排查「怎么没有
+    // 正在处理」时日志与 config.toml 一一对得上（生效门 = caps.supports_typing && typing，
+    // 前者 0.14.0 起为 true，故这里等价于配置位；由下面的守卫测试钉住 caps）。
+    let typing_on = fs_cfg.ack_enabled;
+    let typing_emoji = fs_cfg.ack_emoji.clone();
+    let typing_hold_secs = fs_cfg.ack_hold.as_secs();
 
     // 入站媒体的字节上限复用 robit 官方键（与 Web 上传同源，ADR-0015）；
     // 注意 **0 = 不限** 在这条路上不成立（adapter 取硬上限，`07` R23 遗留②）
@@ -249,6 +255,9 @@ async fn run_once(
         cooldown_secs = throttle.cooldown.as_secs(),
         max_wait_ms = throttle.max_wait.as_millis(),
         edit_min_interval_ms,
+        typing_on,
+        typing_emoji = %typing_emoji,
+        typing_hold_secs,
         "飞书通道出站预算与凭据指纹（[channels.feishu_bot] 生效值；同 app_id 多实例只有其一收到事件）"
     );
 
@@ -277,6 +286,8 @@ mod tests {
     /// 凭据闸门（照 wechat_channel 的 `credential_gate_*` 两例同形）：飞书没有
     /// state 文件这条第二来源，`${VAR}` 未展开是唯一坏值形态。
     /// 用真 `FeishuConfig` 构造（字段全 pub、无 Default、无需网络）。
+    /// 回执表情三字段取 robit 0.14.0 的**发布缺省**（`typing` 开 / `Typing` / 600s）：
+    /// 本文件的用例只过凭据闸门，不建 adapter，所以取值只是把缺省形状钉在这里。
     fn cfg(app_id: &str, app_secret: &str, domain: &str) -> FeishuConfig {
         FeishuConfig {
             app_id: app_id.into(),
@@ -284,6 +295,9 @@ mod tests {
             domain: domain.into(),
             throttle: robit_chatbot::ThrottleConfig::default(),
             edit_min_interval: Duration::from_millis(250),
+            ack_enabled: true,
+            ack_emoji: "Typing".into(),
+            ack_hold: Duration::from_secs(600),
         }
     }
 
@@ -324,5 +338,30 @@ mod tests {
         assert_eq!(a.len(), 6);
         assert_ne!(a, c);
         assert!(!a.contains("secret"), "指纹不得含原值片段");
+    }
+
+    /// **R24 到货钉子**：飞书端的输入状态指示（回执表情徽章）由 robit 0.14.0 的
+    /// `set_typing` 实现渲染，本仓的接线是「caps 翻位即亮、零代码」——成立前提是
+    /// ① 框架宣称支持 ② 装饰器不吃掉宣称 ③ 两条 typing 转发早已在位（ADR-0032 +
+    /// `boundonly_forwards_typing`）。这里钉 ① 与 ②：若上游把位翻回 false（或哪天
+    /// 本仓给 `BoundOnly` 加了能力裁剪），徽章会**静默消失**，症状离原因很远，
+    /// 所以让它在这条断言上响。
+    #[test]
+    fn feishu_typing_capability_survives_the_decorator() {
+        use robit_chatbot::PlatformAdapter;
+
+        // ① 框架侧宣称：0.13.0 及以前是 false（`supports_typing: false`，理由是
+        // 「飞书无 typing API」），0.14.0 起为 true——`set_typing` 在这一端渲染成
+        // 触发消息上的表情回复徽章，不是 no-op。
+        assert!(
+            FeishuPlatformAdapter::capabilities().supports_typing,
+            "robit 侧 supports_typing 若被翻回 false，飞书端「正在处理」徽章会静默消失（07 R24）"
+        );
+        // ② 装饰器不改宣称：BoundOnly 的 capabilities() 是原样转发，白名单只拦出站
+        // 消息，不该吃掉能力位（R19 那条纪律的另一面）。
+        assert!(
+            <BoundOnly<FeishuPlatformAdapter> as PlatformAdapter>::capabilities().supports_typing,
+            "BoundOnly 不得裁剪平台能力位"
+        );
     }
 }

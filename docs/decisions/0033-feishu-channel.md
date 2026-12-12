@@ -1,6 +1,6 @@
 # 0033 · 飞书通道接入：robit 0.13.0 消费与主通道定向（`07` R23 对账 / C25 前置）
 
-- **状态**：接受（2026-12-12 主人拍板 D1/D6 并开工，当日代码落地；**入站面本地真机已跑通**（补记二），S8 主动推送与 S2/S4 仍未验）
+- **状态**：接受（2026-12-12 主人拍板 D1/D6 并开工，当日代码落地；**入站面本地真机已跑通**（补记二），S8 主动推送与 S2/S4 仍未验；补记三 = 同晚升 0.14.0 消费飞书回合回执表情，`07` R24 框架侧收口）
 - **日期**：2026-12-12
 - **决策者**：主人（D1 只接线 + 并行观察、D6 群聊不开闸已拍；C25 主面归属留观察期后另拍）· 助手协作探查与实施
 
@@ -82,4 +82,16 @@ R23 四条需求逐项对账（✅ 兑现 / ⚠️ 形状与需求不同 / ❌ �
 - **S1 形态得到一次实证**：一个回合内只有一条消息（首个工具调用先出提示卡，回合收尾**原地 PATCH** 成答复），无第二条、无 `编辑判死`/`瞬态失败` warn——整卡替换式编辑在真机上按设计工作。
 - **仍未验**：S2 图片入站落盘、S4 出站文件/图片、**S8 无入站也能主动推送**（本通道接入的全部理由，至今没有实证，别把「能对话」当成「能推送」）、续卡溢出、错误码族与 HTTP 状态映射、卡片字节限额进制。
 
-**一处观感缺口（新登记 `07` R24，含端点与权限核实）**：飞书端**没有输入状态指示**——`PlatformCaps::feishu()` 报 `supports_typing=false` 且 robit-feishu 未实现 `set_typing`，基座那套 0.10.0 的点亮/代灭灯钩子在飞书侧全程空转（该回合日志 typing 行 = 0）；而本 ADR 原以为的替代信号「卡片原地变长」也看不见，因为 `TextDelta` 缓冲到 `TurnComplete` 才 flush，单轮问答实测 12 秒静默后整卡出现（19:45:06 → 19:45:19）。已核实这不是「平台没有能力」：飞书官方的 message reaction 面可当指示灯用，且所需权限 `im:message` 早在 R23 的 P3 里开了——所以这是**能不能接**的问题。落点仍在 robit（trait 现成、`record_inbound` 已记 `message_id`、难点全在四道清除路径），**本仓不写绕过 trait 的补丁**（ADR-0005/0011 纪律）。子木侧到货成本 = 零代码：**正因为 D7 把 `set_typing`/`typing_enabled` 的转发与守卫提前补上了**，翻位即亮——这条纪律在同一个批次里兑现了两次（一次保住提示不烧发送额度，一次让未来的输入指示白送）。
+**一处观感缺口（新登记 `07` R24，含端点与权限核实）**：飞书端**没有输入状态指示**——`PlatformCaps::feishu()` 报 `supports_typing=false` 且 robit-feishu 未实现 `set_typing`，基座那套 0.10.0 的点亮/代灭灯钩子在飞书侧全程空转（该回合日志 typing 行 = 0）；而本 ADR 原以为的替代信号「卡片原地变长」也看不见，因为 `TextDelta` 缓冲到 `TurnComplete` 才 flush，单轮问答实测 12 秒静默后整卡出现（19:45:06 → 19:45:19）。已核实这不是「平台没有能力」：飞书官方的 message reaction 面可当指示灯用，且所需权限 `im:message` 早在 R23 的 P3 里开了——所以这是**能不能接**的问题。落点仍在 robit（trait 现成、`record_inbound` 已记 `message_id`、难点全在四道清除路径），**本仓不写绕过 trait 的补丁**（ADR-0005/0011 纪律）。子木侧到货成本 = 零代码：**正因为 D7 把 `set_typing`/`typing_enabled` 的转发与守卫提前补上了**，翻位即亮——这条纪律在同一个批次里兑现了两次（一次保住提示不烧发送额度，一次让未来的输入指示白送）。**→ 同晚兑现，见补记三。**
+
+## 补记三（2026-12-12 深夜，robit 0.14.0 到货：升版消费与「零接线」的实证）
+
+补记二末尾那条观感缺口当夜就在框架侧合上了：robit `v0.14.0`（2026-12-12 21:51 发版，crates.io 七件同日 21:52–21:54 发布）并入 `feat/feishu-ack-reaction`——`set_typing` 在飞书端有了真实渲染，`PlatformCaps::feishu().supports_typing` **false → true**（robit 自己按 C13 记为行为变更）。
+
+**这一版为什么是「本仓零接线代码」的第一次可验证**：D7 那批提前补的两条 typing 转发（随 ADR-0032 落在微信轮）加上 `BoundOnly` 对 `capabilities()` 的原样转发，使 caps 一翻位徽章就亮；`PlatformAdapter` 在 0.13.0→0.14.0 之间**没有新增方法**（逐行核过 diff：`adapter.rs` 只改两处文档措辞 + 一个 caps 取值 + 那枚钉子断言），所以本批的编译连带只有一处——`FeishuConfig` 多三个 pub 字段且无 `Default`，测试夹具的字面量构造点补字段（正是 CLAUDE.md 记的「测试配置结构体补字段」那条典型迁移形状）。依赖面**零漂移**：`Cargo.lock` diff = 7 对纯 version + checksum 行，`rusqlite` 仍 0.43，`robit-wechat` 源码逐字节未动 ⇒ **卷内 `wechat-state.json` 无需重扫**，镜像内登录 CLI 同步升 0.14.0（`server.Dockerfile`）。
+
+**渲染形态与我们登记时的设想有差，如实记**：官方**没有** typing 端点（robit 把 im/v1 方法列表逐条核对过，还否决了一条声称存在该端点的 issue——同文三连发 + 无文档链接），所以这一枚不是「输入框旁的正在输入」，而是**贴在触发本轮那条用户消息上的表情回复**（缺省 `Typing`）：回合开始 `POST /im/v1/messages/{id}/reactions`、回合结束按 POST 回来的 `reaction_id` `DELETE`（官方限制「只能删自己加的」，没有按 emoji 名撤的写法）。两点运维含义：① 它是**会话内可见的持久装饰**，不像微信 sendtyping 那样客户端自动过期——框架用 `typing_hold_secs`（缺省 600s）TTL + 优雅下线清扫兜底，**硬 kill / 断电仍会残留一枚**，根治（持久化 id 后下次启动补撤）挂在 robit roadmap；② 权限**零新增**、额度**零占用**——robit 真机实测 `im:message` 单独就够加/撤（我们登记时备的 `im:message.reactions:write_only` 不必申请），reactions 是第四个配额域（接口级 1000 次/分、50 次/秒），`arms_send_bucket = false` 有变异测试守着，所以徽章不会去挤占 per-chat 发送预算。D7 那条纪律第三次兑现。
+
+**本批落了什么**（全部在飞书通道件与文档面，无 API 契约变化）：六 crate + `robit-feishu` 升 0.14.0（`backend/Cargo.toml` 版本注记块 + `CLAUDE.md` 消费面）；`feishu_channel.rs` 启动 INFO 加 `typing_on` / `typing_emoji` / `typing_hold_secs` 三字段（键面与 `[channels.feishu_bot]` 一一对应，排「怎么没有正在处理」时不必猜生效值）；测试夹具补三字段；新守卫测试 `feishu_typing_capability_survives_the_decorator` 钉住「框架宣称支持 + 装饰器不改宣称」两面——若上游把位翻回 false 或本仓将来给 `BoundOnly` 加能力裁剪，徽章会**静默消失**，症状离原因很远，所以让它在这条断言上响；`deploy/config.example.toml` 补三键注释（含 `Typing` 大小写陷阱：官方表情表混排，`TYPING` 是非法值，配错即 231001 且进程内熔断停用）；`docs/08` §6 动作条目 + §7 排障行；`docs/07` R24 转「框架侧已交付」并列清未验项；本 ADR 补记。门禁：`cargo test --workspace` 全绿、`--test contract` 全绿、clippy 在飞书通道件上零告警（其余为既有存量）。
+
+**以后要改回来得动哪里**：临时关掉徽章 = 卷内 `/data/.robit/config.toml` 的 `[channels.feishu_bot]` 加 `typing = false` 重启（零代码，D7 转发的 `typing_enabled` 会如实读到它）；彻底退回不消费 = 降回 0.13.0（只需改 `backend/Cargo.toml` 七行 + 删夹具里那三行补字段 + 删那枚 caps 守卫测试，其余本仓改动全是文档与日志字段，无行为耦合）。真机走查项：子木租户里发一句触发多步工具的话，看徽章是否随回合出现、随回复消失，**并顺手验掉至今零实证的 S8 主动推送**——那仍是本通道接入的全部理由，typing 只是把它变得好交互。

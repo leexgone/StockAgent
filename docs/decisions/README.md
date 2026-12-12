@@ -72,4 +72,4 @@ B …
 | [0030](./0030-consume-context-inspection.md) | 消费 `/context` 上下文自省：IM 白送走查 + Web 命令回执卡 + 命令不落档（C18 关闭） | 接受 |
 | [0031](./0031-web-turn-cancellation.md) | Web 回合取消接 `TurnCancel`：假「取消」按钮改真停，两层停 + 202/409/503 分档（C19 关闭） | 接受 |
 | [0032](./0032-consume-wechat-typing.md) | 消费微信 typing：robit 0.10.0 升版与 `BoundOnly` 逐方法转发同批（R13⑦ 收口，R19 登记） | 接受 |
-| [0033](./0033-feishu-channel.md) | 飞书通道接入：robit 0.13.0 消费与主通道定向（R23 对账，C25 前置；只接线不定向 + `BoundOnly` 两条缺失转发同批补） | 接受（入站真机通过，S8 未验） |
+| [0033](./0033-feishu-channel.md) | 飞书通道接入：robit 0.13.0 消费与主通道定向（R23 对账，C25 前置；只接线不定向 + `BoundOnly` 两条缺失转发同批补） | 接受（入站真机通过，S8 未验；补记三 = 0.14.0 收口 R24） |

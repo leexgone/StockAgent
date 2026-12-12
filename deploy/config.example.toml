@@ -82,6 +82,12 @@ app_secret = "${ZIMU_FEISHU_APP_SECRET}"
 # 可选键（不写即用飞书口径缺省；取消注释时注意键序——一旦声明下面的子段就不能再补父段键）：
 #   domain = "https://open.larksuite.com"  # 缺省即飞书域名，只有 Lark（国际版）才需要写
 #   edit_min_interval_ms = 250             # 同一张卡两次原地编辑的最小间隔，缺省 250、下限钳 50
+#   typing = true                          # 「正在处理」指示（robit 0.14.0）：飞书没有 typing 端点，
+#                                          #   这一枚渲染成触发本轮那条消息上的表情回复，回合结束撤掉
+#   typing_emoji = "Typing"                # 官方表情表大小写混排：Typing / OnIt / THUMBSUP 是真值，
+#                                          #   TYPING 不是（配错即 231001，该指示进程内停用）
+#   typing_hold_secs = 600                 # 徽章悬挂上限（表情不会自己过期）；0 = 不过期
+#                                          #   零新增权限（im:message 已覆盖）、不占出站额度
 # 出站预算子段（键名逐个如下；**飞书缺省 = 250ms 间隔 / 20 条每 30s / 冷却 15s / 排队上限 5000ms**，
 # 刻意不同于微信的 2000ms / 10 条每 180s / 120s，别照抄微信那组）：
 #   [channels.feishu_bot.rate_limit]

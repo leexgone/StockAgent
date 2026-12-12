@@ -90,9 +90,15 @@ robit-qq 二进制不复用）——缺省停用 fail-closed；入站过绑定�
 **忙碌状态信号（typing）**随 robit 0.10.0 落地并由 `BoundOnly` 转发出站（ADR-0032）——
 微信端回合进行中显示「正在输入」，10s 自动续亮、回复/取消即灭、drain 硬 abort 由
 manager 代灭；关闭 = 卷内 `[channels.wechat_bot] typing = false` 重启生效
-（播种永不覆盖，docs/08 §6）。QQ 不受影响（`supports_typing = false`）。
-health 透出 `wechat_online` + `qq_enabled`/`wechat_enabled`（启动开关快照，
-界面只读区分「未启用」与「离线」，拍板⑤⑥）。
+（播种永不覆盖，docs/08 §6）。**飞书端自 robit 0.14.0 吃到同一个钩子**：该平台没有
+typing 端点，`set_typing` 渲染成触发本轮那条消息上的一枚**表情回复**（回合开始加、
+回合结束按返回的 `reaction_id` 撤；缺省 600s TTL 兜底，硬 kill 可能残留），不占出站
+额度、零新增权限（`07` R24 / ADR-0033 补记三）——本仓**零接线代码即亮**，靠的就是
+`BoundOnly` 那两条 typing 转发，关闭 = 卷内 `[channels.feishu_bot] typing = false`。
+QQ 不受影响（`supports_typing = false`）。
+health 透出三通道 `qq_online`/`wechat_online`/`feishu_online` 与对应 `*_enabled`（启动开关
+快照，界面只读区分「未启用」与「离线」，拍板⑤⑥；`feishu_online` 语义 = 链路已起，
+不等于握手完成，ADR-0033 D4）。
 
 **登录 = 部署侧 CLI 扫码（停服约定，硬需求）**：
 
@@ -444,9 +450,14 @@ COALESCE 语义——`None` 字段保持原值（数据层配置的 ETF `limit_p
 
 ## 运行 zimu-agent-cli（调试 REPL）
 
-robit 全家消费 crates.io 正式版 `0.12.0`（2026-12-07 发版，**第十轮回路 R22 闭环**：
-`ret=-2` 按 `errmsg` **分族**——需求件 `robit/docs/robit-rfc-outbound-error-families.md`
-由本仓 12-07 真机数据一手促成）。新 `AgentError::ConversationNotReady { reason }`
+robit 全家消费 crates.io 正式版 `0.14.0`（2026-12-12 发版）。近三版各是什么、子木跟着改了
+什么**不在这里抄**：0.12.0 = 第十轮回路 R22 闭环（即下面那段）、0.13.0 = 飞书前端到货
+（`07` R23 / ADR-0033 / `06` P7-T29）、0.14.0 = 飞书回合回执表情（`07` R24 / ADR-0033
+补记三——本仓**零接线代码**即生效，编译连带只有 `FeishuConfig` 测试夹具补三字段，另加
+一枚 caps 钉子与启动 INFO 的 `typing_*` 三字段；`Cargo.lock` 零依赖漂移、
+`wechat-state.json` 兼容 ⇒ **NAS 不必重扫码**）。0.12.0 那一轮：`ret=-2` 按 `errmsg`
+**分族**——需求件 `robit/docs/robit-rfc-outbound-error-families.md`
+由本仓 12-07 真机数据一手促成。新 `AgentError::ConversationNotReady { reason }`
 （`NeedsInbound` / `SessionExpired` / `MalformedRequest`，变体不带 `non_exhaustive`——
 带上别的 crate 就无法构造，实测 `E0639`）+ `is_conversation_not_ready()`；
 **唯一宿主可见行为变更 = `is_rate_limited()` 覆盖面收窄**（会话族返回 `false`；
@@ -743,7 +754,7 @@ fixtures，两边实现永不互相「对拍」，只对黄金向量。
 ## 目录
 
 ```text
-Cargo.toml                  workspace（robit crates 消费 crates.io 正式版，当前 0.13.0 七件含 robit-feishu；其余依赖版本与 robit workspace 对齐）
+Cargo.toml                  workspace（robit crates 消费 crates.io 正式版，当前 0.14.0 七件含 robit-feishu；其余依赖版本与 robit workspace 对齐）
 crates/zimu-server/         主服务：health + 静态托管 + Agent SSE 会话 + 持仓录入/直接维护 API + 行情 API + 预警/快照/留痕 API + 建议留档 API + 自选 API + OpenAPI 契约（Ctrl+C 优雅关闭）
                             ├─ lib.rs            /api/* 业务路由装配（api_router + /api/openapi.json，集成测试同一入口）
                             ├─ main.rs           启动接线（store/market 先于 Agent 装配——工具与 HTTP 同句柄；调度器 spawn + 复盘回调接 WebBridge，P4-T7；robit 配置缺失时优雅降级；bin 侧契约键集单测）
