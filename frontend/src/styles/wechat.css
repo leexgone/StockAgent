@@ -24,6 +24,16 @@
 .wx-config .ctx-row:last-child { border-bottom: 0; }
 .wx-config .ctx-row .v { margin-left: auto; text-align: right; color: var(--fg-2); max-width: 62%; line-height: 1.55; }
 
+/* 接入配置卡按通道分节（ADR-0033 D3）：微信 = 扫码 + state 文件 + 停服登录约定，
+   飞书 = 配置 + env、无登录步、单实例纪律——共用一卡必然对其中一个说谎 */
+.wx-config .cfg-group + .cfg-group { margin-top: 2px; padding-top: 10px; border-top: 1px solid var(--border); }
+.wx-config .cfg-head { display: flex; align-items: center; gap: 6px; font-size: 12.5px; font-weight: 550; color: var(--fg-2); padding: 4px 0 2px; }
+.wx-config .cfg-head svg { width: 15px; height: 15px; flex: none; }
+.wx-config .cfg-head .pill { margin-left: auto; }
+/* 组内末行保留分隔（跨组分隔由 .cfg-group 的 border-top 承担），避免两卡粘连 */
+.wx-config .cfg-group .ctx-row:last-child { border-bottom: 1px dashed var(--border); }
+.wx-config .cfg-group + .cfg-group .ctx-row:last-child { border-bottom: 0; }
+
 @media (max-width: 1100px) {
   .wx-layout { grid-template-columns: minmax(0, 1fr); }
 }

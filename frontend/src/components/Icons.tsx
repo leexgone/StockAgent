@@ -51,6 +51,16 @@ export function IconShield() {
   );
 }
 
+/** 飞书通道标记（ADR-0033）：纸飞机 = 消息送达，与 IconChat（对话气泡）区分。 */
+export function IconFeishu() {
+  return (
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor">
+      <path d="M21 4L3.5 11l6.2 2.1L12 19.5 21 4z" />
+      <path d="M9.7 13.1l4.4-4.4" />
+    </svg>
+  );
+}
+
 export function IconWechat() {
   return (
     <svg viewBox="0 0 24 24" fill="none" stroke="currentColor">

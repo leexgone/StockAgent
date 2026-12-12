@@ -18,6 +18,7 @@ describe("pushKind 展示词汇（ADR-0017 F2）", () => {
   it("channel 标签：agent/qq/wechat", () => {
     expect(channelLabel("agent")).toBe("定时任务");
     expect(channelLabel("qq")).toBe("QQ");
+    expect(channelLabel("feishu")).toBe("飞书");
     expect(channelLabel("wechat")).toBe("微信");
   });
 

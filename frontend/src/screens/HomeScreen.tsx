@@ -103,8 +103,10 @@ export default function HomeScreen({ now }: HomeScreenProps) {
       : null;
   const covered = coveredCount(adviceRows);
 
-  /* IM 通道在线数（health 快照；绑定即推，接入页管理白名单——ADR-0017） */
-  const chanOnline = health ? (health.qq_online ? 1 : 0) + (health.wechat_online ? 1 : 0) : null;
+  /* IM 通道在线数（health 快照；绑定即推，接入页管理白名单——ADR-0017 / ADR-0033） */
+  const chanOnline = health
+    ? (health.qq_online ? 1 : 0) + (health.wechat_online ? 1 : 0) + (health.feishu_online ? 1 : 0)
+    : null;
 
   /* 六张界面入口卡（stat 全部现算自真实数据；模板与原型 SCREENS 逐一对应） */
   const screens: { path: string; Icon: () => React.JSX.Element; name: string; desc: string; stat: string }[] = [
@@ -135,7 +137,7 @@ export default function HomeScreen({ now }: HomeScreenProps) {
     },
     {
       path: "/wechat", Icon: IconWechat, name: "助理接入",
-      desc: "绑定微信 / QQ 会话后，盘中预警与盘后数字摘要都送到手机上。",
+      desc: "绑定微信 / 飞书 / QQ 会话后，盘中预警与盘后数字摘要都送到手机上。",
       stat: chanOnline === null ? "连接中…" : chanOnline > 0 ? `${chanOnline} 个 IM 通道在线 · 绑定即推` : "IM 通道未在线 · 见接入页",
     },
   ];

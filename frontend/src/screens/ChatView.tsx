@@ -110,7 +110,7 @@ export default function ChatView({ now }: { now: Date }) {
 
   const ask = (text: string) => setPrefill((p) => ({ text, nonce: p.nonce + 1 }));
   // 手动问答推送（P7-T8，03 §12）：服务端取档案最后一条已归档 assistant 消息
-  // 推给微信/QQ 全部绑定会话；结果 toast 如实（ok=false 也展示 detail），
+  // 推给全部已启用 IM 通道（微信 / 飞书 / QQ）的绑定会话；结果 toast 如实（ok=false 也展示 detail），
   // 成功后刷新推送日志让「最近会话」卡即时可见。流式中途点击取上一条完成消息。
   const [pushing, setPushing] = useState(false);
   const handlePushLast = async () => {

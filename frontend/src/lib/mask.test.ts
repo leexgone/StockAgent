@@ -19,6 +19,15 @@ describe("maskChatId（会话绑定展示脱敏）", () => {
     expect(maskChatId("private:ab12")).toBe("private:****");
   });
 
+  it("飞书单聊 user:{open_id}：留通道前缀与 ou_ 标记，中段掩", () => {
+    // 规则是「非纯数字留前 4」：`ou_1` 四字符含 ou_ 标记（单聊/群聊的可读信号）
+    expect(maskChatId("user:ou_1a2b3c4d5e6f")).toBe("user:ou_1****");
+  });
+
+  it("飞书群聊 chat:{chat_id}：同规则（键存在，首发不放行绑定，ADR-0033 D6）", () => {
+    expect(maskChatId("chat:oc_9f8e7d6c5b4a")).toBe("chat:oc_9****");
+  });
+
   it("无前缀兜底同规则掩码", () => {
     expect(maskChatId("bare-id-long")).toBe("bare****");
   });

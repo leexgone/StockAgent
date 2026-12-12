@@ -889,6 +889,15 @@ export interface components {
         Health: {
             /** @description Agent 是否在线（false = 缺 robit 配置或启动失败，/api/chat* 降级 503） */
             agent_online: boolean;
+            /** @description 飞书通道启用开关快照（启动时 [zimu.channels].feishu）：口径同 qq_enabled */
+            feishu_enabled: boolean;
+            /**
+             * @description 飞书通道在线状态（ADR-0033，长连接事件模式）：口径同 qq_online。
+             *     false = 未启用 / 未连上 / 长连接被永久拒（致命终态后本通道不再重建，需改配置并重启）。
+             *     **注意语义差**：`connect()` 不等首次握手，故 true 是「链路已起」——握手失败会在
+             *     秒级内翻回 false，界面短暂显示在线属实现事实，非谎报。
+             */
+            feishu_online: boolean;
             /** @description 行情 sidecar 基地址（是否在线由 /api/market/status 探测，health 不打网络） */
             market_url: string;
             ok: boolean;
@@ -1826,7 +1835,7 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
-            /** @description 手动问答推送（P7-T8，03 §12）：取档案最后一条已归档 assistant 消息推给微信/QQ 全部绑定会话（kind chat_push，全文透传——长度守卫归 robit adapter，R16）。ok=送达至少一通道；双通道均未启用 ok=false 如实说明；逐会话细节在 push_log。流式中途点击取上一条完成消息，不等待在途轮次。 */
+            /** @description 手动问答推送（P7-T8，03 §12）：取档案最后一条已归档 assistant 消息推给**全部已启用的 IM 通道**的绑定会话（当前 QQ / 微信 / 飞书，kind chat_push，全文透传——长度守卫归 robit adapter，R16）。ok=送达至少一通道；未启用任何通道 ok=false 如实说明；逐会话细节在 push_log。流式中途点击取上一条完成消息，不等待在途轮次。 */
             200: {
                 headers: {
                     [name: string]: unknown;

@@ -21,6 +21,7 @@ const CHANNEL_LABEL: Record<string, string> = {
   agent: "定时任务",
   qq: "QQ",
   wechat: "微信",
+  feishu: "飞书",
 };
 
 export function channelLabel(channel: string): string {

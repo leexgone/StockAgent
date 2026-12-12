@@ -16,9 +16,31 @@ export type ChannelBindingRow = components["schemas"]["ChannelBindingRow"];
 export type BindingRequest = components["schemas"]["BindingRequest"];
 export type PendingAttempt = components["schemas"]["PendingAttempt"];
 
-/** chat_id 前缀 → 会话类型（QQ private:/group:；微信恒 private:，仅 1:1） */
+/**
+ * chat_id 前缀 → 会话类型。三通道三样形态（robit 各 adapter 的入站映射）：
+ * - QQ：`private:` / `group:`；
+ * - 微信：恒 `private:`（iLink 协议只有 1:1，群聊键不存在）；
+ * - 飞书：单聊 `user:{open_id}`、群聊 `chat:{chat_id}`（robit-feishu
+ *   `inbound_map.rs:82-91`，前缀同时是出站寻址协议——`receive_id_type` 由它决定）。
+ */
 export function kindForChatId(chatId: string): "private" | "group" {
-  return chatId.startsWith("group:") ? "group" : "private";
+  return chatId.startsWith("group:") || chatId.startsWith("chat:") ? "group" : "private";
+}
+
+/**
+ * 只放行私聊绑定的通道（ADR-0033 D6 / `07` C26）：
+ * - 微信：协议没有群，此类绑定永不匹配；
+ * - 飞书：群聊键真实存在，但**首发不放行**——绑定一个群等于让群内所有成员
+ *   驱动持有 shell/文件工具面且无沙箱的智能体（ADR-0014 的信任边界），且预警
+ *   会整批发进群。放行需改 `07` C26 并补二次确认与 `02`/`03` 口径。
+ * 后端不拒（`channel` 是自由词汇、kind 只校验 private/group，ADR-0017 D5），
+ * 闸门在界面与流程——绑定动作本身仍是主人明示，这里只是不把群聊当作可选项。
+ */
+export const PRIVATE_ONLY_CHANNELS: ReadonlySet<string> = new Set(["wechat", "feishu"]);
+
+/** 该通道 + 该 chat_id 是否禁止绑定（pending 一键绑定与手工表单共用判定） */
+export function bindingBlocked(channel: string, chatId: string): boolean {
+  return PRIVATE_ONLY_CHANNELS.has(channel) && kindForChatId(chatId) === "group";
 }
 
 interface BindingsState {
