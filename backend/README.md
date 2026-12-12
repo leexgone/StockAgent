@@ -39,13 +39,13 @@ cd ..\frontend; npm run dev            # 前端 :5173，/api 已反代到 :8080
 workspace 里有多个 bin，`cargo run` 必须带 `-p` 指明。
 
 停止服务：控制台按 **Ctrl+C** 即优雅关闭——先中止预警调度器，再逐通道停 IM
-supervisor（QQ/微信，notify + 等退出 + WAL flush），最后断开全部 SSE 长连接，
+supervisor（QQ/微信/飞书，notify + 等退出 + WAL flush），最后断开全部 SSE 长连接，
 等在途请求完成后退出（数据库连接与 Agent 会话随进程释放）。
 
 ## 会话端点（P2-T3 SSE 桥）
 
 Agent 随服务启动装配（装配线在 `zimu_agent::assembly::AgentCore`——Web 桥、
-QQ/微信通道与 zimu-agent-cli 共享同一 `LlmClient`/`ToolRegistry`/`SkillRegistry`
+QQ/微信/飞书通道与 zimu-agent-cli 共享同一 `LlmClient`/`ToolRegistry`/`SkillRegistry`
 三 Arc，ADR-0011/T1；`CliFrontend` 换成 robit-web 的 `WebFrontend`：`WebEvent`
 broadcast 扇出 + 单槽位确认，P2-T5 起由 robit 提供）。宿主侧只剩 axum 接线
 （SSE 编码、`connected` 首帧——P4-T6 起含 `skills` 键、POST → `WebBridge` 路由，
@@ -85,7 +85,7 @@ robit-qq 二进制不复用）——缺省停用 fail-closed；入站过绑定�
 来消息丢弃时自动入列，`GET /api/channel_bindings/pending` 透出、绑定卡一键绑定，
 绑定成功即移除——观察自动化、授权仍人工，内存态重启清零），出站推送共用 **caps 参数化链**
 （`channel_push.rs`：通道词汇 = `T::platform_name()`、清洗 = `T::capabilities()`，
-**全文透传不自截**——长度守卫归 robit adapter（ADR-0020，微信 ≤3 段分段 / QQ 单条截断+省略号）；
+**全文透传不自截**——长度守卫归 robit adapter（ADR-0020，微信 ≤3 段分段 / QQ 单条截断+省略号 / 飞书整卡原地编辑 + 续卡，逐通道口径见 `docs/03` §12）；
 复合 pusher 逐通道顺序 OR，`SchedulerCore` 签名不动）；
 **忙碌状态信号（typing）**随 robit 0.10.0 落地并由 `BoundOnly` 转发出站（ADR-0032）——
 微信端回合进行中显示「正在输入」，10s 自动续亮、回复/取消即灭、drain 硬 abort 由
@@ -115,6 +115,37 @@ robit-wechat -w e:\Github\StockAgent\backend login   # 终端二维码 + 配对�
 文件来的扫码 token 不会含占位符）。robit 缺口批见 `docs/07` R13（入站媒体绕过
 `max_media_bytes` 守卫 / silk 语音不可消费 / Image MIME 恒 jpeg / state 非原子），
 子木零绕过（白名单限缩风险面 + 停服约定承接）。
+
+飞书 IM 通道（P7-T29，ADR-0033 / `docs/07` R23）：`[zimu.channels].feishu = true` 时挂
+`ChatbotManager<BoundOnly<FeishuPlatformAdapter>>`（robit-feishu 库面消费，版本真值在
+`Cargo.toml`；它的独立 bin 没有 `login` 子命令，也不复用）。**三 manager 同 working_dir** 共
+robit.db，会话按 `(source="feishu", namespace, chat_id)` 隔离——人格/技能/记忆/`media/` 与
+QQ/微信同源（ADR-0017 D2 同形，绑定表与推送链零迁移）；入站过**同一个 `BoundOnly`**
+（`channel = "feishu"`），待绑定观察队列同享。会话键前缀即寻址：单聊 `user:{open_id}`、
+群聊 `chat:{chat_id}`；**群聊首发不放行绑定**（`docs/07` C26 / ADR-0033 D6，后端 `kind` 词汇
+仍向前兼容不拒 `feishu+group`，契约测试零动）。
+
+**入站 = 长连接事件模式**，无公网入站：3s ack 与 `event_id` 幂等去重都在 adapter 内
+（同步 handler 立即回 ack + 投无界队列，刻意零背压——丢 = 已 ACK），宿主侧零代码。
+**生命周期两层，职责不同别混**：adapter 自带 supervisor 重连（退避 2s→60s；服务端
+`ReconnectCount` 耗尽的 `Unreachable` 已被框架按可重试接手）；`feishu_channel.rs` 的宿主循环
+只兜残余退出路径——**1s→30s 退避重建**，外加一条终态腿：`manager.run` 返回 `Ok` 且 stop
+未置位时查 `adapter.supervisor_fatal()`，为真 = 长连接被**永久拒绝**（凭据/权限/应用停用）
+⇒ **停止重建** + error 指引人工改配置后重启（同凭据重建必然同样被拒），**不配**微信那型
+60s 只读探测腿（ADR-0033 D4：fatal 的成因是配置或权限，NAS 上「改完重启」是部署常态）。
+
+**凭据形态与三道闸门**：`[channels.feishu_bot]` 的 `app_id` / `app_secret`（整串
+`${ZIMU_FEISHU_APP_ID/…}` 占位，容器 = 根 `.env`）——**无扫码、无 state 文件**，租户 token
+由框架缓存并提前自刷新，故 ADR-0017 D3 停服约定与 D4 探测恢复在这条通道上都不存在。
+闸门：开关未启用根本不 spawn → `app_id`/`app_secret`/`domain` 任一残留 `${` 拒连退避
+（`credential_gate`，点名字段但不回显取值）→ 入站照旧过绑定白名单。启动 INFO 打 `app_id`
++ `app_secret_fp`（FNV-1a 六位短指纹，非密码学，`app_secret` 本体永不入日志）+ 出站预算
+生效值，让「两个环境是不是同一份凭据」当场可辨（`docs/07` C23⑤ 第二半在飞书侧先落）；
+**同 `app_id` 单实例是运维纪律不是代码闸门**（`DirectoryLock` 在 robit 自己的 bin、库层
+`connect()` 不持锁，嵌入消费没有进程间互斥，docs/08 §2）。出站面：主动推送**无会话新鲜度
+窗口**，`NotReady` 族的处置文案按平台分流（`channel_push.rs` 的 NotReady 分支，ADR-0033 D10）；
+长度与续卡守卫归 robit（`docs/03` §12）。health 透出 `feishu_online` + `feishu_enabled`
+（启动开关快照，口径同 `wechat_*`）。
 
 | 端点 | 说明 |
 |---|---|
@@ -502,7 +533,7 @@ robit 侧渲染结果 / zimu-server chat_record `ContextInfo` 归不入库组）
 ChatbotManager `spawn_session_agent` 内部已接线零改动）；rusqlite 维持 0.43 无连带。
 
 **`/context` 上下文自省的消费面（ADR-0030，2026-12-01，`docs/07` C18 关闭）**：三个通道现在都有出口且
-语义一致。**IM（微信/QQ）零改动白送**——robit-chatbot `manager.rs:438-441` 把 `/context [summary|detail|json]`
+语义一致。**IM（微信/飞书/QQ）零改动白送**——robit-chatbot `manager.rs:438-441` 把 `/context [summary|detail|json]`
 拦在「Manager 本地读 `ContextWatcher` 快照」主路径上（0ms、不等回合、Agent 正忙照样答、**不写对话档案**）。
 **Web** 走命令回执：Agent `run()` 拦下命令（不触达 LLM、`rounds` 不动）→ `AgentEvent::ContextInfo` →
 robit-web additive 帧 → 本服务 SSE **原样转发**（帧清单见 `openapi.rs`，已补 `context_info`）→ 前端
@@ -712,16 +743,17 @@ fixtures，两边实现永不互相「对拍」，只对黄金向量。
 ## 目录
 
 ```text
-Cargo.toml                  workspace（robit crates 消费 crates.io 正式版，当前 0.12.0；其余依赖版本与 robit workspace 对齐）
+Cargo.toml                  workspace（robit crates 消费 crates.io 正式版，当前 0.13.0 七件含 robit-feishu；其余依赖版本与 robit workspace 对齐）
 crates/zimu-server/         主服务：health + 静态托管 + Agent SSE 会话 + 持仓录入/直接维护 API + 行情 API + 预警/快照/留痕 API + 建议留档 API + 自选 API + OpenAPI 契约（Ctrl+C 优雅关闭）
                             ├─ lib.rs            /api/* 业务路由装配（api_router + /api/openapi.json，集成测试同一入口）
                             ├─ main.rs           启动接线（store/market 先于 Agent 装配——工具与 HTTP 同句柄；调度器 spawn + 复盘回调接 WebBridge，P4-T7；robit 配置缺失时优雅降级；bin 侧契约键集单测）
                             ├─ agent_bridge.rs   Agent 装配（工具面/Skill 来自 zimu-agent；WebBridge 接线）
-                            ├─ channel.rs        ChannelHandle（QQ/微信 supervisor 共享句柄：request_stop + join WAL flush，ADR-0017）
+                            ├─ channel.rs        ChannelHandle（QQ/微信/飞书 supervisor 共享句柄：request_stop + join WAL flush，ADR-0017）
                             ├─ qq_channel.rs     QQ 通道 supervisor（T5：退避重建 + 占位符凭据闸门；ActiveAdapter 泛型槽别名）
                             ├─ wechat_channel.rs 微信通道 supervisor（ADR-0017：iLink Bot + token 失效终态 60s 探测恢复 + 凭据闸门）
+                            ├─ feishu_channel.rs 飞书通道 supervisor（ADR-0033：长连接事件模式 + 1s→30s 退避重建 + supervisor_fatal 终态停止重建 + `${` 凭据闸门 + app_secret 短指纹 INFO）
                             ├─ channel_push.rs   caps 参数化推送链（lib：ActiveAdapter<T> + push_to_bound<T> + 文案组装 + 复合 pusher，ADR-0017 D5）
-                            ├─ channel_adapter.rs BoundOnly 入站白名单装饰器（lib，通道无关；fail-closed；trait 默认方法逐条转发，含 typing 两方法 ADR-0032）
+                            ├─ channel_adapter.rs BoundOnly 入站白名单装饰器（lib，通道无关；fail-closed；trait 默认方法逐条转发，含 typing 两方法 ADR-0032、`send_message_best_effort` + `hint_policy` 两方法 ADR-0033 D7）
                             ├─ channel_bindings.rs /api/channel_bindings GET/POST/DELETE（lib，绑定关系界面管理拍板⑤）
                             ├─ testutil.rs       lib 单测共享装置（MockPlatform 宏 + 临时 store，#[cfg(test)]）
                             ├─ holdings_api.rs   /api/holdings* 录入流程（P4-T1）+ 直接维护 PUT/DELETE + /api/holding_edits 留痕读取（ADR-0009）；错误→状态码映射，utoipa::path 契约标注

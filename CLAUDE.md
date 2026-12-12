@@ -1,6 +1,6 @@
 # CLAUDE.md — 子木 · 股票智能助理（StockAgent）
 
-个人股票助理程序。**产品形态 = 常驻 Web 服务（浏览器访问）+ 微信/QQ 双向会话入口，不是桌面程序**——这一点与 robit（TUI/GUI 桌面端）有意区分，做架构决定时别把两者混同。
+个人股票助理程序。**产品形态 = 常驻 Web 服务（浏览器访问）+ IM（微信 / 飞书 / QQ）双向会话入口，不是桌面程序**——这一点与 robit（TUI/GUI 桌面端）有意区分，做架构决定时别把两者混同。
 
 本文件只留**动手会用到的约定与边界**。历史、编年、理由一律不复述：进度在 `docs/06-roadmap.md`，问题与拍板在 `docs/07-backlog.md`，取舍理由在 `docs/decisions/`，服务端实现细节在 `backend/README.md`（「一个事实只写一处」——`docs/README.md` 写作规范）。
 
@@ -11,7 +11,7 @@
 ```
 backend/           Rust 服务（Cargo workspace，六 crate）：crates/zimu-server（axum：health + SPA 静态托管 +
                    Agent SSE 会话 + Web 文件上传 + 会话档案/重置 + 通道绑定管理 + 持仓/行情/预警/快照/建议 API +
-                   OpenAPI 契约；bin 侧启动调度器 + QQ/微信双 IM 通道 + Ctrl+C 优雅关闭，逐通道）
+                   OpenAPI 契约；bin 侧启动调度器 + 微信/飞书/QQ 三 IM 通道 + Ctrl+C 优雅关闭，逐通道）
                    crates/zimu-agent（领域工具 16 件 + robit 标准工具面 + send_file + Skill 加载 + 刷新链应用服务 +
                    调度预警引擎 scheduler + 唯一装配线 assembly::AgentCore（Web 桥/IM/CLI 共用三 Arc）+ 通道推送回调面）
                    crates/zimu-agent-cli（Agent 调试 REPL，与 server 同款工具面与 Skill）
@@ -63,9 +63,9 @@ docs/              规格与工程规范（编号即阅读顺序，索引 `docs/
 - `design/` 原型保持零构建（不引入打包器、框架、CDN、npm 包），已冻结：任何界面/规格改动走 `frontend/` 与 `docs/`。
 - `design/` 原型只用演示样本；**真实持仓、券商账户数据、任何 API key 永不入库**。真实行情自 P2 起经 datafetch sidecar 进入。
 - 前端版本基准对齐 robit-gui（React 19 / Vite 6 / TS 5.6），后端 crate 版本对齐 robit workspace；**升级前先想两边**。
-- **与 robit 共同演进**：框架级缺口先改 robit（`E:\Github\robit`，改动保持通用性、走它自己的发布流程），子木只消费其 crates.io 正式版（开发期可临时改回 git tag/rev pin）；痛点记入 `docs/07-backlog.md` **R 系列**，**不要写绕过 robit trait 的补丁**，领域逻辑不渗进 robit。当前消费 `robit-ai/robit-agent/robit-web/robit-chatbot/robit-qq/robit-wechat = "0.12.0"`（单一真值 `backend/Cargo.toml`；`rusqlite` 对齐 0.43）。十轮回路的逐版落地内容、子木适配面与连带影响**记在 `07` R 系列与对应 ADR（0011/0014/0017/0021/0022/0030/0031/0032 等），本文件不抄**；升级时的典型迁移形状 = 穷举 match 补臂 + 测试配置结构体补字段 + rusqlite 连带；**robit 给 trait 新增默认方法时，子木的装饰器 `BoundOnly` 不逐方法转发即静默 no-op（caps 宣称支持、灯却不亮，`07` R19 / ADR-0032）——新增转发必配守卫测试**。
+- **与 robit 共同演进**：框架级缺口先改 robit（`E:\Github\robit`，改动保持通用性、走它自己的发布流程），子木只消费其 crates.io 正式版（开发期可临时改回 git tag/rev pin）；痛点记入 `docs/07-backlog.md` **R 系列**，**不要写绕过 robit trait 的补丁**，领域逻辑不渗进 robit。当前消费 `robit-ai/robit-agent/robit-web/robit-chatbot/robit-qq/robit-wechat/robit-feishu = "0.13.0"`（单一真值 `backend/Cargo.toml`；`rusqlite` 对齐 0.43）。十轮回路的逐版落地内容、子木适配面与连带影响**记在 `07` R 系列与对应 ADR（0011/0014/0017/0021/0022/0030/0031/0032/0033 等），本文件不抄**；升级时的典型迁移形状 = 穷举 match 补臂 + 测试配置结构体补字段 + rusqlite 连带；**robit 给 trait 新增默认方法时，子木的装饰器 `BoundOnly` 不逐方法转发即静默 no-op（caps 宣称支持、灯却不亮，`07` R19 / ADR-0032）——新增转发必配守卫测试**（同族的另一面：默认方法**早已存在**而装饰器从未转发，`send_message_best_effort` / `hint_policy` 即此例，ADR-0033 D7——新通道到货前先过一遍默认方法清单）。
 - **会话真值在服务端、通道独立**（ADR-0011）：Web 会话档案 = `zimu.db` 的 `chat_messages`（先落库再注入；复活只回灌 user/assistant 文本对，**工具轨迹存档不回灌**——陈旧数字不进上下文；thinking 与通知两处都不入档），IM 会话历史归 robit 自持库；localStorage 只是不可达时的只读降级缓存。多通道 = 共享 `AgentCore` 三 Arc + 各通道自己的 Agent 实例（一个 Frontend 只能挂一个 Agent 的框架事实）；**能力面渠道无关（嘴不同手相同）、会话按通道独立**。
-- **IM 信任边界 = 绑定白名单**（fail-closed：判定失败不应答）；服务本身仍无鉴权、监听面不变。通道启用与凭据只在工程本地 `backend/.robit/config.toml`（`[zimu.channels]` 缺省停用）——**容器部署时凭据只走 compose 根 `.env`（env_file 单通道），卷内勿放 `.robit/.env`**（robit `set_var` 会无条件覆盖容器 env）。微信 = 官方 iLink Bot（ADR-0017）：登录守**停服约定**（state save 非原子 + 运行中无互斥），token 失效 60s 只读探测自动恢复。
+- **IM 信任边界 = 绑定白名单**（fail-closed：判定失败不应答）；服务本身仍无鉴权、监听面不变。通道启用与凭据只在工程本地 `backend/.robit/config.toml`（`[zimu.channels]` 缺省停用）——**容器部署时凭据只走 compose 根 `.env`（env_file 单通道），卷内勿放 `.robit/.env`**（robit `set_var` 会无条件覆盖容器 env）。飞书（ADR-0033）= 企业自建应用 `app_id`/`app_secret` 走 env + config 占位展开，**无扫码、无 state 文件、无停服登录约定**（租户 token 框架自刷新）；但**同一 `app_id` 同一时刻只允许一个实例持有**是新的运维纪律（长连接集群模式不广播，库层不持目录锁，`08` §2）。微信 = 官方 iLink Bot（ADR-0017）：登录守**停服约定**（state save 非原子 + 运行中无互斥），token 失效 60s 只读探测自动恢复。
 - ADR-0022 起 IM 通道启用 robit 计划任务：任务触发 = **无人值守自主回合**（ADR-0014 的时间维延伸），任务只能由主人经绑定 IM 会话创建，**自主回合不扩张授权**（破坏性操作仍须主人明示、数字纪律不变、禁凭据照旧）。
 
 **前端工程约定（P5-T1 定稿，ADR-0008；`frontend/` 内所有新代码适用）**
@@ -126,7 +126,7 @@ Docker 双镜像 + compose 一键起：`ghcr.io/leexgone/zimu`（server + 前端
 
 - 有取舍的决定写 `docs/decisions/NNNN-<slug>.md`（模板见该目录 README），编号递增，状态 `提议 / 接受 / 已取代`；**已接受的 ADR 不改写原文**，后续变化用 dated 补记 + 「以后要改回来得动哪里」。
 - 未定事项集中在 `docs/07-backlog.md`（B 一致性 / C 待决策 / R 框架反馈），阶段与任务编号在 `docs/06-roadmap.md`（P7-Tnn）。技术栈、录入方式（ADR-0006）、打分生成（ADR-0007）、微信渠道（ADR-0017）、发布形态（ADR-0018）、北交所覆盖（ADR-0026/0027）均已定案，逐条理由看 ADR，不在本文件复述。
-- 待拍板清单（会漂，以 `07` 待决策表为准）：C6 / C7 / C10 / C12 / C13 / C16（版本线是否升 1.0.0）/ **C25（主通道是否迁飞书、微信降为备用——2026-12-08 定向，依赖 `07` R23 飞书前端）**。已拍板**不做**的：C15 推送订阅体系（固定三条推送：预警 / 15:05 数字摘要 / 手动问答转发）、`/context` 常驻占用指示器。
+- 待拍板清单（会漂，以 `07` 待决策表为准）：C6 / C7 / C10 / C12 / C13 / C16（版本线是否升 1.0.0）/ **C25（主通道是否迁飞书、微信降为备用——飞书前端已到且接入代码已落 `06` P7-T29，待观察期 `push_log` 数据定向）** / **C27（助理接入屏 URL 是否从 `/wechat` 迁 `/channels`）**。已拍板**不做**的：C15 推送订阅体系（固定三条推送：预警 / 15:05 数字摘要 / 手动问答转发）、`/context` 常驻占用指示器；已拍板**首发不开**的：C26 飞书群聊绑定（私聊先行）。
 
 ## 安全与责任边界
 

@@ -1,6 +1,6 @@
 # 子木 · 股票智能助理（StockAgent）
 
-面向个人投资者的股票助理程序：盯持仓、读行情、给可执行的买卖建议、诊断组合风险。发布形态是**常驻 Web 服务**——浏览器访问全部界面，也可以通过微信 / QQ 与助理对话、接收预警与盘后复盘（与 robit 的桌面端定位不同）。
+面向个人投资者的股票助理程序：盯持仓、读行情、给可执行的买卖建议、诊断组合风险。发布形态是**常驻 Web 服务**——浏览器访问全部界面，也可以通过微信 / 飞书 / QQ 与助理对话、接收预警与盘后复盘（与 robit 的桌面端定位不同）。
 
 [![CI](https://github.com/leexgone/StockAgent/actions/workflows/ci.yml/badge.svg)](https://github.com/leexgone/StockAgent/actions/workflows/ci.yml)
 [![Release](https://github.com/leexgone/StockAgent/actions/workflows/release.yml/badge.svg)](https://github.com/leexgone/StockAgent/actions/workflows/release.yml)
@@ -11,18 +11,18 @@
 ```bash
 curl -LO https://raw.githubusercontent.com/leexgone/StockAgent/main/compose.yaml
 curl -L -o .env.example https://raw.githubusercontent.com/leexgone/StockAgent/main/.env.example
-cp .env.example .env    # 填入模型/QQ 凭据（空 key 也能起：Agent 离线但服务不瘫）
+cp .env.example .env    # 填入模型与 IM 凭据（空 key 也能起：Agent 离线但服务不瘫）
 docker compose pull && docker compose up -d
 # → http://127.0.0.1:8080
 ```
 
-双镜像 `ghcr.io/leexgone/zimu` + `zimu-datafetch`（linux/amd64 + arm64）；数据落命名卷 `zimu-data`（账本/人格/记忆/上传全在卷内）；微信扫二维码登录、智能体 Python 依赖扩展、备份与升级流程见 [docs/08-release.md](docs/08-release.md)。
+双镜像 `ghcr.io/leexgone/zimu` + `zimu-datafetch`（linux/amd64 + arm64）；数据落命名卷 `zimu-data`（账本/人格/记忆/上传全在卷内）；微信扫二维码登录、飞书凭 env 凭据直接接入（无登录步骤）、智能体 Python 依赖扩展、备份与升级流程见 [docs/08-release.md](docs/08-release.md)。
 
 ## 裸机开发形态（贡献者）
 
 **当前阶段**：P1–P6 全收官——MVP 垂直切片 2026-11-27 达成（NAS 容器连续 5 个交易日端到端实跑 + 无人值守一周），正在推 P7 增强线。P4 数据管道与存储、P5 前端移植（七屏全接真实数据）均已完成；`design/` 原型已冻结（2026-10-30），保留为设计参照与像素/交互验收基准。逐阶段任务、验收与拍板记录在 [docs/06-roadmap.md](docs/06-roadmap.md) 与 [docs/07-backlog.md](docs/07-backlog.md)，**本页不追更进度**。
 
-技术路线定案见 [ADR-0005](docs/decisions/0005-tech-route-rust-robit-react-sidecar.md)：Rust + [robit](https://github.com/leexgone/robit) agent 基建 / React + Vite 前端 / Python 行情 sidecar / SQLite。真值链一条：**sidecar 取行情 → `zimu-market` 适配降级 → `zimu-domain` 出数字 → `zimu-store` 落库 → REST/SSE 界面 + IM 双通道推送**。`docs/03` 全部数字口径落成两份纯函数实现——Rust（`zimu-domain`）与 TS（`frontend/src/domain/`），跑同一份黄金测试向量全绿；界面拿到的派生数字一律来自服务端，前端不自算第二套。
+技术路线定案见 [ADR-0005](docs/decisions/0005-tech-route-rust-robit-react-sidecar.md)：Rust + [robit](https://github.com/leexgone/robit) agent 基建 / React + Vite 前端 / Python 行情 sidecar / SQLite。真值链一条：**sidecar 取行情 → `zimu-market` 适配降级 → `zimu-domain` 出数字 → `zimu-store` 落库 → REST/SSE 界面 + IM 三通道（微信 / 飞书 / QQ）推送**。`docs/03` 全部数字口径落成两份纯函数实现——Rust（`zimu-domain`）与 TS（`frontend/src/domain/`），跑同一份黄金测试向量全绿；界面拿到的派生数字一律来自服务端，前端不自算第二套。
 
 ```powershell
 # 运行（生产形态：后端托管前端构建产物，单端口）
@@ -55,9 +55,9 @@ python -m http.server 8000 --directory design   # 原型：或直接双击 desig
 
 | 路径 | 内容 |
 |---|---|
-| `backend/` | Rust 服务（Cargo workspace，六 crate）：`zimu-server`（axum 主服务——health + SPA 静态托管 + Agent SSE 会话 + Web 文件上传 + 会话档案/重置 + 通道绑定管理 + 持仓/行情/建议/预警/快照 API + OpenAPI 契约；bin 侧启动调度器与 QQ/微信双 IM 通道，Ctrl+C 逐通道优雅关闭）、`zimu-agent`（agent 应用层：领域工具 16 件 + robit 标准工具面 + Skill 加载 + 刷新链服务 + 调度预警引擎 + 唯一装配线 `assembly::AgentCore`，Web/IM/CLI 共用）、`zimu-domain`（`docs/03` 全部数字口径的**唯一 Rust 实现** + 黄金向量测试；含 `advice` 打分、`alert` 预警判定、`fmt` 千分位纯排版；零依赖纯函数库）、`zimu-store`（存储层：SQLite 十表 + user_version 逐版迁移 + 录入事务 + 持仓直接维护留痕 + 行情回写 + 建议/预警/快照/推送/自选/会话档案/绑定读写；只复用 domain 校验，不新定义口径）、`zimu-market`（sidecar 唯一消费入口：类型化契约 / 降级三分类 / 市场时钟 / 当日 bar 合成 / 行业映射缓存）、`zimu-agent-cli`（Agent 调试 REPL）；细节见 `backend/README.md` |
+| `backend/` | Rust 服务（Cargo workspace，六 crate）：`zimu-server`（axum 主服务——health + SPA 静态托管 + Agent SSE 会话 + Web 文件上传 + 会话档案/重置 + 通道绑定管理 + 持仓/行情/建议/预警/快照 API + OpenAPI 契约；bin 侧启动调度器与微信/飞书/QQ 三 IM 通道，Ctrl+C 逐通道优雅关闭）、`zimu-agent`（agent 应用层：领域工具 16 件 + robit 标准工具面 + Skill 加载 + 刷新链服务 + 调度预警引擎 + 唯一装配线 `assembly::AgentCore`，Web/IM/CLI 共用）、`zimu-domain`（`docs/03` 全部数字口径的**唯一 Rust 实现** + 黄金向量测试；含 `advice` 打分、`alert` 预警判定、`fmt` 千分位纯排版；零依赖纯函数库）、`zimu-store`（存储层：SQLite 十表 + user_version 逐版迁移 + 录入事务 + 持仓直接维护留痕 + 行情回写 + 建议/预警/快照/推送/自选/会话档案/绑定读写；只复用 domain 校验，不新定义口径）、`zimu-market`（sidecar 唯一消费入口：类型化契约 / 降级三分类 / 市场时钟 / 当日 bar 合成 / 行业映射缓存）、`zimu-agent-cli`（Agent 调试 REPL）；细节见 `backend/README.md` |
 | `skills/` | Agent Skill 模板四份（robit 约定）：盘后复盘 / 盘前关注 / 建议生成 / 组合诊断，内嵌 `03` 口径引用、免责边界与「文案数字必须原样取自工具返回」硬规则；ADR-0021 起兼任**播种源**——应用初始化把系统技能播种进 `<working_dir>/.robit/skills/`，运行时加载单源在那个目录，用户可自增技能 |
-| `frontend/` | React + TS + Vite 生产前端，**七屏全接真实数据**：index 工作台 / dashboard 总览仪表盘（手写 SVG 图表 `components/charts/*`，批量日线走 store 分批池限并发）/ holdings 持仓管理（加减仓抽屉 `TradeDrawer` 实时试算 + ADR-0009 直接维护与维护记录）/ analysis 分析建议（读 `/api/advice` 留档原值，无留档走诚实空态）/ chat 智能问答（真实 Agent SSE `ChatPanel` + 文件上传 + `/context` 回执卡 + 回合取消，会话真值在服务端）/ diagnosis 组合诊断（`perf` 黄金向量字段 + `volSynth` 再平衡测算）/ wechat 助理接入（通道状态只读 + 绑定管理 + 全通道推送日志，ADR-0017）；`src/domain/` 为 TS 领域共享层（镜像 `zimu-domain`，跑同一份黄金向量），`src/api/schema.d.ts` 由契约生成（`npm run gen:api`，不手改），工程约定 ADR-0008——路由表 `src/routes.ts` + openapi-fetch 客户端 `src/api/client.ts` + zustand store 按域拆；设计令牌在 `src/styles/tokens.css` |
+| `frontend/` | React + TS + Vite 生产前端，**七屏全接真实数据**：index 工作台 / dashboard 总览仪表盘（手写 SVG 图表 `components/charts/*`，批量日线走 store 分批池限并发）/ holdings 持仓管理（加减仓抽屉 `TradeDrawer` 实时试算 + ADR-0009 直接维护与维护记录）/ analysis 分析建议（读 `/api/advice` 留档原值，无留档走诚实空态）/ chat 智能问答（真实 Agent SSE `ChatPanel` + 文件上传 + `/context` 回执卡 + 回合取消，会话真值在服务端）/ diagnosis 组合诊断（`perf` 黄金向量字段 + `volSynth` 再平衡测算）/ wechat 助理接入（微信 / 飞书 / QQ 三通道状态只读 + 绑定管理 + 全通道推送日志，ADR-0017 / ADR-0033）；`src/domain/` 为 TS 领域共享层（镜像 `zimu-domain`，跑同一份黄金向量），`src/api/schema.d.ts` 由契约生成（`npm run gen:api`，不手改），工程约定 ADR-0008——路由表 `src/routes.ts` + openapi-fetch 客户端 `src/api/client.ts` + zustand store 按域拆；设计令牌在 `src/styles/tokens.css` |
 | `datafetch/` | Python 行情 sidecar（uv + FastAPI + akshare/baostock）：`zimu_datafetch/` 包五端点 `/quote` `/kline` `/cb_list` `/calendar` `/sector_map` + 兜底链/熔断/限频/缓存 + `DfError` 错误契约（主源故障降级不崩）；仅监听容器网络 8300，由 `backend/crates/zimu-market` 唯一消费；两阶段构建，镜像 441MB、非 root（ADR-0018 D1） |
 | `deploy/` + `compose.yaml` | Docker 发布基建（ADR-0018）：双镜像 Dockerfile + entrypoint（幂等播种人格/config，镜像版本变化按卷内版本戳强刷系统技能）+ 配置模板；仓库根 compose 一键起、`.env.example` 凭据模板（**凭据单通道**：只走根 `.env`） |
 | `.github/workflows/` | CI 门禁（前端漂移守卫 + 后端全 workspace + datafetch 双架构 + 镜像构建）与 tag 驱动发布流水线（四处版本字段守卫 → 双架构矩阵 → GHCR manifest 合并 → 容器冒烟 → GitHub Release） |

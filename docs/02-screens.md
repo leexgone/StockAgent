@@ -119,7 +119,7 @@
 | `chat-thread-card` | 对话流：打字指示 → 分段呈现，回答固定「结论 / 为什么 / 怎么做」三层 | `qa[]`（`k: conclusion / body / plan`） |
 | `chat-context-card` | 「助理现在能看到什么」：账户、总资产、持仓数、现金、时段 | `ws`、汇总快照（`renderCtx()`，顶栏刷新时重绘） |
 | `chat-limit-card` | 「它不会做的事」：能力边界自陈 | 静态文案 + 免责 |
-| `chat-sessions-card` | 最近会话，含微信里的语音与文字 | `sessions`（生产侧读 `/api/push_logs`；通道独立：QQ/微信会话不与网页合流——ADR-0011 拍板①） |
+| `chat-sessions-card` | 最近会话，含微信里的语音与文字 | `sessions`（生产侧读 `/api/push_logs`；通道独立：QQ/微信/飞书会话不与网页合流——ADR-0011 拍板①） |
 | 依据来源 | 每条回答下方列出引用的界面与原文（持仓明细 / 组合诊断 / 行情快照 / 公告） | `qa[].cites` |
 | 追问 chips | 三个后续问题快捷入口 | `qa[].chips` |
 
@@ -146,7 +146,7 @@ Agent 内存历史一并清，服务端失败不清本地）。`localStorage['zi
 消息（流式中途点击取上一条完成消息），推给微信 + QQ 全部绑定会话——正文带
 「子木问答 · 应主人要求转发最后一条回答」头部行，超长归 robit 官方长度守卫
 （robit 0.5.1 起：表格线性化投影 + 微信 ≤3 段分段、QQ 单条截断+省略号，03 §12 问答推送口径）。
-结果 toast 如实：无 assistant 消息 400、双通道均未启用 ok=false、
+结果 toast 如实：无 assistant 消息 400、未启用任何 IM 通道 ok=false、
 发送失败如实报因；细节留痕 `push_log`（kind `chat_push`，最近会话卡可见）。
 
 计划任务（提醒/周期）**仅 IM 通道可用**（ADR-0022）：Web 会话调用 `schedule_*` 工具
@@ -264,21 +264,21 @@ IM 侧 `/stop` 归 robit-chatbot Manager，零宿主代码（`07` C19 记其可�
 
 ## wechat.html — 助理接入
 
-屏名与导航文案 2026-11-17 由「微信助理接入」更名「助理接入」（通道无关，QQ 同样受益；`design/` 原型标题冻结不改）。
+屏名与导航文案 2026-11-17 由「微信助理接入」更名「助理接入」（通道无关，QQ / 飞书同样受益；导航 `short` 随第三通道到货由「微信」改「接入」，`src/routes.ts`；`design/` 原型标题冻结不改）。
 
-生产侧落地（2026-11-17，ADR-0017 / C4 关闭）：渠道 = **微信官方 iLink AI Bot**（robit-wechat 0.3.0，1:1 私聊、出站长轮询无需公网回调，非服务号）。六卡生产形态（`WechatScreen`，`data-od-id` 沿用原型名）：
+生产侧落地（微信 ADR-0017 / C4 关闭；QQ ADR-0011；飞书 ADR-0033 / `06` P7-T29）：渠道 = **微信官方 iLink AI Bot**（robit-wechat，1:1 私聊、出站长轮询无需公网回调，非服务号）+ **QQ 官方 Bot** + **飞书企业自建应用**（robit-feishu，长连接事件模式，同样无需公网入站）。三通道共用这六卡（`WechatScreen`，`data-od-id` 沿用原型名；本屏 URL `/wechat` 与组件名是否更名 = `07` C27 未拍板，先沿用）：
 
 | 模块 | 生产形态 | 数据依赖 |
 |---|---|---|
-| `wx-channel-card` | QQ / 微信 / Web 三行状态**只读**（在线=ok 绿 / 离线=warn / 未启用=plain，头徽章 N/3 在线）；无 switch、无逐通道「测一下」。启用开关在服务器配置文件 `[zimu.channels]`，界面只读展示（ADR-0011 拍板⑤⑥） | `health.qq_online/wechat_online/agent_online` + `qq_enabled/wechat_enabled`（启动时开关快照，区分「未启用」与「离线」） |
-| `wx-push-card` | 三条**固定规则**推送如实列出：预警推送（`03` §12 判定序 + 同日同类去重）/ 15:05 盘后数字摘要（`equity_snapshots` 原值）/ 手动问答转发（chat 屏按钮，`chat_push`）。头标 pill「固定规则 · 无订阅过滤」，底部一句说明**不做逐类订阅**（2026-11-29 拍板 C15 关闭：无开关、无时段、无静音标的，绑定即推解绑即止；要少收某类预警走持仓侧调止损止盈或移除标的）。**原 6 类订阅 + 时段 + 静音的禁用占位控件已移除**（占位即暗示将来会有 = 虚假承诺） | 静态 + push kind 词汇 |
-| `wx-config-card` | **iLink Bot 脱敏只读**（服务号 AppID/Token/Webhook 文案全废，ADR-0011 拍板⑤兑现）：渠道形态 / 凭据位置（bot_token 存服务器 `backend/.robit/wechat-state.json`，CLI 扫码换取，**界面不显示任何 token 值**）/ 登录命令 + 停服约定 / 出站长轮询无需公网回调 / 在线状态行。**零输入框、零 localStorage** | health + 静态文案 |
-| `wx-bind-card` | **通道无关白名单管理（QQ 同样受益）**：**待绑定会话自动列出**（D3 补记：未绑定来消息被 BoundOnly 丢弃时入观察队列——channel 徽章 + chat_id + 来消息次数/最近时刻/消息摘录 ≤40 字 + 一键「绑定」按钮，kind 由 chat_id 前缀推断；绑定成功即移出队列；内存态重启清零，「刷新」按钮 + 60s 轮询）。**该区可折叠（含下方手工表单与说明文字整块）**（2026-11-28）：无待绑定项默认收缩成标题行 + 一行摘要（`pending-collapsed`），有新会话进来（pending 计数增长，含首载异步到达）自动展开；用户手动开合由 `pendingOpen` 控制、不因轮询复位；展开态 chevron 标题按钮 `pending-toggle`（`aria-expanded`/`aria-controls` 指向 `#pending-list`）；收缩态标题行仍示计数 pill 与「刷新」按钮；活跃绑定列表**不随折叠**；活跃绑定列表（channel 徽章 + chat_id mono + kind + label + bound_at）+ 行内解绑**两步确认弹窗**（Esc/scrim 可关，danger）；手工新增表单兜底（channel 选 qq/wechat、**选 wechat 时 kind 锁死 private**——微信仅 1:1、label 可选；服务端日志仍留 chat_id 案底）。**观察自动化、授权仍人工**：入列 ≠ 放行，绑定点击是主人明示动作（fail-closed 不变）。**扫码不上 Web**（robit 无非交互式登录 API；登录 = 部署侧 `robit-wechat login`，停服约定见 backend/README）。**chat_id 展示脱敏**（2026-11-17 增补）：活跃绑定与待绑定两列表默认掩码（`lib/maskChatId`——保留 private:/group: 前缀与 @domain，纯数字留前 2 后 2、ilink id 留前 4，中段 ****，≤4 字符全掩），逐行「查看/收起」切换（组件态，离屏复位回掩码）；动作 toast 同掩码；掩码只是展示层投影，API/store 与绑定请求仍用完整 chat_id | bindings store（`/api/channel_bindings` GET/POST/DELETE + `/api/channel_bindings/pending` GET，`channel_bindings` 表 + 内存观察队列） |
+| `wx-channel-card` | **IM 三通道（微信 / 飞书 / QQ）状态只读**（在线=ok 绿 / 离线=warn / 未启用=plain，头徽章 **`N / 3 IM 在线`**——分母是 IM 三通道，Web 工作台行照旧列在其后但**不计入分子**（服务在跑时 Web 恒在线，算进去会把「三条 IM 全离线」显示成「1 / 4 在线」，属假装有事发生））；无 switch、无逐通道「测一下」。启用开关在服务器配置文件 `[zimu.channels] qq/wechat/feishu`，界面只读展示（ADR-0011 拍板⑤⑥） | `health.qq_online/wechat_online/feishu_online/agent_online` + `qq_enabled/wechat_enabled/feishu_enabled`（启动时开关快照，区分「未启用」与「离线」，ADR-0033 D10 同形增两键） |
+| `wx-push-card` | 三条**固定规则**推送如实列出：预警推送（`03` §12 判定序 + 同日同类去重）/ 15:05 盘后数字摘要（`equity_snapshots` 原值）/ 手动问答转发（chat 屏按钮，`chat_push`）。头标 pill「固定规则 · 无订阅过滤」，底部一句说明**不做逐类订阅**（2026-11-29 拍板 C15 关闭：无开关、无时段、无静音标的，绑定即推解绑即止；要少收某类预警走持仓侧调止损止盈或移除标的）。**原 6 类订阅 + 时段 + 静音的禁用占位控件已移除**（占位即暗示将来会有 = 虚假承诺）。三条规则的**文案跨三通道一字不改**（能力面渠道无关、一个声音，ADR-0033 D8；分叉即重走 C15 已关闭的订阅式分叉旧路） | 静态 + push kind 词汇 |
+| `wx-config-card` | **逐通道小节 · 脱敏只读**（本卡原样是微信 iLink 专用，随第三通道到货改成分节——三通道凭据形态根本不同，共用一段会说谎；服务号 AppID/Token/Webhook 文案全废，ADR-0011 拍板⑤兑现）。节头各带该通道 在线 / 离线 / 未启用 pill（`data-od-id` = `config-wechat` / `config-feishu`）。**微信**节：渠道形态（官方 iLink AI Bot，非服务号）/ 凭据位置（bot_token 存服务器 `backend/.robit/wechat-state.json`，CLI 扫码换取，**界面不显示任何 token 值**）/ 登录 = 部署侧停服扫码 + **停服约定**、失效后重扫 ≤60s 自动重建 / 出站长轮询无需公网回调 / 推送窗口 = 需该会话近期有过入站 / 启用开关。**飞书**节：渠道形态（企业自建应用 + 机器人，卡片消息长文与表格可读）/ 凭据 = 服务器配置文件 `[channels.feishu_bot]` + env 两项（app_id / app_secret，**界面不回显**）/ **无登录步骤、无扫码、无状态文件**（应用令牌由服务自刷新）/ 出站长连接无需公网入站 / 推送窗口 = 不设新鲜度窗口、绑定即可达 / **实例约束 = 同一应用同一时刻只允许一个实例持有该凭据**（多实例只有其一收到消息，ADR-0033 D5，与 `08` §2 同条纪律）/ 启用开关。**QQ** 不设独立小节（缺省停用；凭据形态与飞书同类 = 配置文件 + env、无交互登录），只出现在通道卡与绑定卡。**零输入框、零 localStorage、零密钥回显** | health（各通道 `*_online` / `*_enabled`）+ 静态文案 |
+| `wx-bind-card` | **通道无关白名单管理（QQ / 飞书共用同一张 `channel_bindings` 表与同一组端点，零迁移，ADR-0033 D2）**：**待绑定会话自动列出**（D3 补记：未绑定来消息被 BoundOnly 丢弃时入观察队列——channel 徽章 + chat_id + 来消息次数/最近时刻/消息摘录 ≤40 字 + 一键「绑定」按钮，kind 由 chat_id 前缀推断（`private:`/`user:` → 私聊，`group:`/`chat:` → 群聊）；**私聊限定通道的群聊行照列但「绑定」置灰 + 「群聊未开放」pill + 悬停说明成因**（`bindingBlocked`——观察自动化，静默隐藏才是说谎）；绑定成功即移出队列；内存态重启清零，「刷新」按钮 + 60s 轮询）。**该区可折叠（含下方手工表单与说明文字整块）**（2026-11-28）：无待绑定项默认收缩成标题行 + 一行摘要（`pending-collapsed`），有新会话进来（pending 计数增长，含首载异步到达）自动展开；用户手动开合由 `pendingOpen` 控制、不因轮询复位；展开态 chevron 标题按钮 `pending-toggle`（`aria-expanded`/`aria-controls` 指向 `#pending-list`）；收缩态标题行仍示计数 pill 与「刷新」按钮；活跃绑定列表**不随折叠**；活跃绑定列表（channel 徽章 + chat_id mono + kind + label + bound_at）+ 行内解绑**两步确认弹窗**（Esc/scrim 可关，danger）；手工新增表单兜底（channel 选 qq/wechat/feishu、**kind 可选项按通道能力表判定**（`store/bindings.ts` 的 `PRIVATE_ONLY_CHANNELS`，不在组件里硬编码通道名）——微信与飞书锁 `private`：微信仅 1:1，飞书**群聊首发不放行**（见 ADR-0033 D6 / `07` C26；后端仍向前兼容不拒 `feishu+group`，群聊放行要先改那两条）；QQ 保留 private/group；label 可选；服务端日志仍留 chat_id 案底）。**观察自动化、授权仍人工**：入列 ≠ 放行，绑定点击是主人明示动作（fail-closed 不变）。**扫码不上 Web**（robit 无非交互式登录 API；微信登录 = 部署侧 `robit-wechat login`，停服约定见 backend/README；飞书压根没有登录这一层——无扫码、无 state 文件，`08` §3）。**chat_id 展示脱敏**（2026-11-17 增补，飞书形态随 ADR-0033 补）：活跃绑定与待绑定两列表默认掩码（`lib/maskChatId`——保留 private:/group:/user:/chat: 前缀与 @domain，纯数字留前 2 后 2、ilink id 留前 4，中段 ****，≤4 字符全掩；飞书单聊 `user:ou_…`、群聊 `chat:oc_…` 同走「留前 4」，掩后即 `user:ou_1****` / `chat:oc_9****`——`ou_`/`oc_` 恰是单聊/群聊的可读信号），逐行「查看/收起」切换（组件态，离屏复位回掩码）；动作 toast 同掩码；掩码只是展示层投影，API/store 与绑定请求仍用完整 chat_id | bindings store（`/api/channel_bindings` GET/POST/DELETE + `/api/channel_bindings/pending` GET，`channel_bindings` 表 + 内存观察队列） |
 | ~~`wx-preview-card`~~ | **已移除（2026-11-28）**「推送长这样」样例卡——纯展示无操作、不承担真值留档；推送真实形态以 `wx-log-card` 的 push_log detail 原样为准（分段/长度守卫语义注记仍在 log 卡与 03 §12） | — |
-| `wx-log-card` | 最近 6 条**全通道** push_log（channel 徽章 + ok/warn 圆点 + kind 标签 + **detail 原样**不另造文案 + ts）；空态生产文案 | usePushLog（只读 store 复用） |
+| `wx-log-card` | 最近 6 条**全通道** push_log（channel 徽章取值 = 微信 / QQ / **飞书** / 定时任务 + ok/warn 圆点 + kind 标签 + **detail 原样**不另造文案 + ts）；失败只留痕不重试（ADR-0011），**族别与处置按通道分读 `08` §7**；空态生产文案 | usePushLog（只读 store 复用） |
 
 页头不设动作按钮（原「发送测试推送」禁用占位已移除，2026-11-28——测试推送端点另案，理由本就是「新增契约面 + 无鉴权服务上的真实发送滥用面」，占位无价值）。屏挂载即 load bindings/health/pushLog + 屏内 60s 轮询（卸载清理）。状态色 B5：已绑定/在线一律绿 `--ok`、离线/未绑定 warn，绝不用红；`--accent` ≤2（仅绑定提交 btn-primary）；空账户六卡不报错。
 
 IM 会话命令面（robit 自持，非本子木界面；ADR-0022，2026-11-24）：绑定会话里自然语言创建计划任务（提醒/周期，`schedule_*` 工具，**仅 IM 生效**）+ `/schedule [list|pause|resume|delete <id前缀>]` 直管（robit 0.7.0 M1）；口径见 03 §12 计划任务小节。Web 侧 `schedule_*` 如实报不可用（robit 0.8.0 已发布 M2 Web 接线件，子木不消费，ADR-0022 补记）。技能触发词（/复盘 /盘前 /建议 /诊断）在绑定会话同样生效——能力面渠道无关（ADR-0011「嘴不同手相同」），Web 诊断屏「生成诊断报告」深链与 IM 直接说 `/诊断` 走同一技能（P7-T10）。
 
-**原型语义作废清单**（`design/wechat.html` 冻结参照，生产不实现）：主通道失败自动改备用重试一次（生产推送失败不自动重试，ADR-0011）、服务号参数输入与校验、演示二维码 + TTL 换码（登录 = 部署侧 CLI 扫码）、浏览器桌面通知备用通道、推送卡片按钮（微信纯文本）、「推送内容包含具体价格」开关与 6 类订阅开关（**C15 已关闭：2026-11-29 拍板不做订阅体系**）。原型 `localStorage['zimu:wechat:v2']` 状态键不入生产（绑定落 zimu.db、订阅体系不做、屏无本地状态）。密钥类字段永远不进仓库（`.gitignore` 已覆盖 `.env`/`secrets.*`；`wechat-state.json` 含凭据已被 `**/.robit/*` 覆盖，不加豁免）。
+**原型语义作废清单**（`design/wechat.html` 冻结参照，生产不实现）：主通道失败自动改备用重试一次（生产推送失败不自动重试，ADR-0011）、服务号参数输入与校验、演示二维码 + TTL 换码（登录 = 部署侧 CLI 扫码）、浏览器桌面通知备用通道、推送卡片按钮（微信纯文本）、「推送内容包含具体价格」开关与 6 类订阅开关（**C15 已关闭：2026-11-29 拍板不做订阅体系**）。原型 `localStorage['zimu:wechat:v2']` 状态键不入生产（绑定落 zimu.db、订阅体系不做、屏无本地状态）。密钥类字段永远不进仓库（`.gitignore` 已覆盖 `.env`/`secrets.*`；`wechat-state.json` 含凭据已被 `**/.robit/*` 覆盖，不加豁免；飞书无 state 文件，凭据只在 `.env` 与卷内 config，`08` §5）。

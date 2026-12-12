@@ -25,7 +25,7 @@ docker compose up -d
 - 端口缺省 **127.0.0.1:8080**（内网监听面，ADR-0005）；局域网/反代自行改 compose `ports`（公网暴露前请自加鉴权——服务本身无鉴权，IM 信任边界 = 绑定白名单）。
 - 数据落**命名卷 `zimu-data`**（/data）：zimu.db、.robit/（config/人格/技能/记忆/日志/微信 state）、media/、images/ 全在卷内。
 - 首跑 entrypoint 自动播种 `.robit/config.toml`（示例模板）与 `.robit/prompts/agent.md`（子木人格），**永不覆盖已有文件**；系统技能（四模板，P7-T10 起含 diagnosis-report）由**应用初始化**（AgentCore 装配，非 entrypoint）播种进 `.robit/skills/`——同样缺则播种永不覆盖（**新增技能目录对既有卷自动补播**，无需手工动作；改过的既有模板不刷新），用户可在该目录自增技能（ADR-0021）。人格文件同理（**镜像版本变化除外**——见下「升级」节版本戳强刷，ADR-0021 补记）。
-- 健康：`curl http://127.0.0.1:8080/api/health`——恒 200 只做存活探针；`agent_online`/`static_ready`/`qq_online`/`wechat_online` 读响应体判断降级面。
+- 健康：`curl http://127.0.0.1:8080/api/health`——恒 200 只做存活探针；`agent_online`/`static_ready`/`qq_online`/`wechat_online`/`feishu_online` 与对应 `_enabled` 读响应体判断降级面。
 
 **Docker Desktop（Windows/macOS）**：命名卷缺省即可，勿改 bind 挂载（gRPC-FUSE/9p 上 SQLite WAL 锁语义有风险）。
 **Linux 服务器/NAS**：命名卷缺省即可；若偏好 bind 挂载 `./data:/data`（compose 内有注释备选），v0.1.2 起容器以 root 运行、`mkdir data` 即可无需 chown（UGOS 等 NAS 的 bind 翻译层 chown 静默无效，ADR-0018 D5），并知悉 bind WAL 锁风险。安全约束：仅内网端口、不挂 docker.sock、不给 privileged。
@@ -41,11 +41,14 @@ docker compose up -d
 | `DASHSCOPE_API_KEY` | 对话模型（通义千问，OpenAI 兼容面） |
 | `BAILIAN_API_KEY` | 生图模型（通义万相） |
 | `ZIMU_QQ_APP_ID` / `ZIMU_QQ_APP_SECRET` | QQ 机器人凭据（启用 QQ 通道才需要） |
+| `ZIMU_FEISHU_APP_ID` / `ZIMU_FEISHU_APP_SECRET` | 飞书机器人凭据 = **企业自建应用**的 App ID / App Secret（启用飞书通道才需要，ADR-0033 D3） |
 | `# ZIMU_SCHEDULER_DISABLE=1` | 可选：停用调度器（设**任意值**即停用） |
 
-微信**无需 env**——bot_token 由扫码登录落 state 文件（§3）。
+微信**无需 env**——bot_token 由扫码登录落 state 文件（§3）。飞书相反：**凭据只能来自 env + config 的 `[channels.feishu_bot]`**，没有扫码产物、没有 state 文件、没有停服约定。
 
-`config.toml`（卷内 `/data/.robit/config.toml`，首跑自 `deploy/config.example.toml` 播种）：模型/provider/生图参数；凭据一律整串 `${VAR}` 占位（展开消费容器 env），**永不写密钥字面量**。通道开关 `[zimu.channels] qq/wechat` 缺省 **false（fail-closed）**——填好凭据后翻 true 并 `docker compose restart zimu`。`auto_approve=true` 是 ADR-0014 拍板缺省（工具自动执行，纪律是唯一软约束）；重开确认须先补 docs/07 C13。
+`config.toml`（卷内 `/data/.robit/config.toml`，首跑自 `deploy/config.example.toml` 播种）：模型/provider/生图参数；凭据一律整串 `${VAR}` 占位（展开消费容器 env），**永不写密钥字面量**。通道开关 `[zimu.channels] qq/wechat/feishu` 缺省 **false（fail-closed）**——填好凭据后翻 true 并 `docker compose restart zimu`。飞书凭段落 `[channels.feishu_bot]`（`app_id` / `app_secret`，可选 `domain`、`edit_min_interval_ms`、`[channels.feishu_bot.rate_limit]` 子段；缺省即飞书口径，**本节无 `deny_unknown_fields`——键名写错静默失效**，§7）。`auto_approve=true` 是 ADR-0014 拍板缺省（工具自动执行，纪律是唯一软约束）；重开确认须先补 docs/07 C13。
+
+- **单实例纪律（飞书）**：**同一个 `app_id` 同一时刻只允许一个实例持有该凭据**。飞书长连接是集群模式不广播（每应用 ≤50 连接），多实例并跑只有其一随机收到事件——其余实例日志里照样「已连接」、实际一条消息都收不到；且本服务是嵌入库消费，**库层不持目录锁**（robit 的 `DirectoryLock` 只在它自己的 bin 里），进程间没有任何互斥（ADR-0033 D5）。调试要么另建一个应用，要么先 `docker compose stop zimu`。这是 2026-12-02 微信扫码顶掉生产（`-14`，`07` C23⑤）的同一种坑，只是飞书这次的信号更安静。当场判据 = 启动日志那条带 `app_id` 与 `app_secret_fp` 的 INFO（凭据不可逆短指纹，只进运维日志）：两处指纹相同即同一份凭据。
 
 ## 3. 微信登录（Docker 形态，停服约定照旧 ADR-0017 D3）
 
@@ -59,6 +62,7 @@ docker compose start zimu
 - **token 失效后**（errcode -14）：adapter 静默、服务进入 60s 只读探测态——此时**不停服重扫也安全**，扫完 ≤60s 自动重建连接（ADR-0017 D4）。
 - 绑定会话：Web「助理接入」屏待绑定列表一键绑定（ADR-0017 D3 补记）；未绑定来消息静默丢弃（fail-closed）。
 - QQ 通道无交互登录：.env 凭据 + config 开关即可。
+- **飞书没有登录步骤**（对照写在这里，别照抄本节）：不需要 `compose run ... robit-<x> login`，镜像里也没有它的登录 CLI——`.env` 两项凭据 + `[zimu.channels] feishu=true` + 重启即连（`[channels.feishu_bot]` 键名与缺省见 §2 与播种模板；租户 token 由框架缓存自刷新，故无顶号、无停服约定）。
 
 ## 4. 智能体运行时依赖（ADR-0018 D12）
 
@@ -92,6 +96,7 @@ docker compose start zimu
 ```
 
 - 微信 state 含凭据——备份文件按密钥纪律保管，**永不入库/上传**。
+- 飞书**没有含凭据的 state 文件**要备份（上一条纪律不适用）：凭据只在根 `.env` 与卷内 config 的 `[channels.feishu_bot]`，随卷/随 env 一起备即覆盖到；它也没有「运行期被并发写坏」这条风险面。
 - 日志：robit 日志落卷内 `.robit/logs/`（robit 自带 retention 清理）；容器 stdout 日志由 Docker json-file 驱动管（可配 max-size）。
 - 恢复：停服 → 解包回卷 → 起服。
 
@@ -129,6 +134,7 @@ docker compose pull && docker compose up -d
 - **IM 推送与预警文案数字带千分位（`06` P7-T26，随 v0.1.15）**：`总资产 290,362.30`、`当日盈亏 +1,234.56（+0.43%）`、预警正文 `现价 1,437.00 低于成本 1,500.39`——**纯排版**：只插分隔符，数值与小数位一律不变（剥掉逗号即得改前输出，两侧各有等价单测钉死这条不变式）；涨跌幅 / 仓位% / 集中度 / 倍数 / 持仓天数**不加**（比率分组属另一口径，未开）。分组做在**服务端产出点**，Web 界面读同一 `text` 字段自动同步，robit 出站表格投影与长度守卫不认逗号故天然幂等；智能体复述同口径（人格与四技能模板各加一条数字纪律，随 §6 版本戳强刷进卷）。**历史 `alerts` 留档不回改**——留档原值即当时输出，旧行仍是裸数字。NAS 侧零动作。
 - **服务端日志可见性与按日切文件（robit 0.11.0；`07` R3 补记 / R21 闭环、R20 部分闭环，第九轮回路，随 v0.1.16 发布）**：两条都是运维侧的直接变化，**部署零动作、无需重新扫码**（`login.rs` / `state.rs` 只动文案，`wechat-state.json` 格式未变；镜像内登录 CLI 随 lib 同步 0.11.0）。① **`.robit/logs/robit-YYYY-MM-DD.log` 自此真按本地日期切**——此前文件名在进程启动时定一次、用到进程结束，长跑容器把多日记录堆在启动日命名的文件里（实测 `robit-2026-12-01.log` 内含 61 行 12-02 记录），按日期取日志会拿到空文件或错日文件；清理也自此不只跑在启动时（每次跨日轮转再清一次，`log_retention_days` 对长跑进程真正生效）。② **IM 平台 crate 的日志进来了**：`robit_wechat` / `robit_qq` 与其余 `robit_*` 由「只剩 ERROR」变为按 `[app] log_level`（缺省 info）放行，于是出站被服务端拒绝（`ret=-2`）那条 WARN 现在自带判据——`recent_sends_in_window` 对 `window_sends`、`segments_sent` / `segments_total`、`context_token_present`（布尔，token 值不可能落盘）；顶号（`errcode=-14`）那条 error 补 `context_token_peers` / `sync_buf_len` 计数。**三点如实提醒**：① **`-2` 同码两族**（`07` R22，2026-12-07 定案）——主族是 **`context_token` 过期**：当日第一条出站就被拒、本地窗口只占 1/10、用户入站后同 peer 立刻发得出去 ⇒ 这一族**等冷却和重启都无效，唯一解是主人先在微信里说一句任何话激活会话**（想让早晨的预警必达，就在开盘前跟它打个招呼）；次族才是 R14 那种真突发反刷。② 突发族的服务端计数键**仍未证实**（robit 探针待做，`07` R20），框架文案里的「分钟级自愈」已退役——观测区间是分钟级到小时级；③ 想让某个 crate 安静些**别用 `RUST_LOG`**（非空即整体让位，robit 白名单一条都不加载，须把 `zimu_*` 与 `robit_*` 全点名），走代码里的 `LOG_TARGETS` 与 `additional_directives`。**走查两条**：重启后日志里应首次出现 `Starting WeChat iLink Bot long-poll loop`；跨 00:00 长跑一夜后 `logs/` 应出现两个日期文件、各只含当日记录。
 - **微信出站拒绝的分族（robit 0.12.0；`07` R22 闭环，`06` P7-T28，随 v0.1.17 发布）**：`ret=-2` 不再一律当限流，两族两种处置——① **会话不可写**（`AgentError::ConversationNotReady{reason}`）：该 peer 的 `context_token` 太旧或会话过期 ⇒ **重试、重启、等冷却全都无效，只有主人在微信里先说一句任何话才解锁**；② **突发限流**（`RateLimited`）：真突发或本地预算排队 ⇒ 等冷却即可。`push_log` 的 `detail` 直接读得出族别（形如 `发送失败：platform conversation not ready (needs a new inbound message from this peer): API error: errcode=-2, errmsg=prepare failed`）。**运维上最有用的一句**：想让早晨 09:25 的预警必达，**开盘前跟它说一句话**（12-07 实测：66 小时未聊 ⇒ 当日首发即被拒；用户入站后 3.2KB 的回复秒过，随后手点主动推送也成功，同日 15:05 的调度摘要也自行送达）。**窗口 ≈ 24 小时滚动、不是自然日**：现网把区间钉在 **20h27m 仍通 / 24h43m 已死**——12-02 18:38 入站 ⇒ 12-03 零入站六发全绿、最后一发龄 20h27m 且跨午夜；12-08 同一天内 09:25（龄 **19h14m**）✅ 而 14:55（龄 **24h43m**）❌，锚点都是 12-07 14:11 那次入站。三次跨午夜存活 ⇒「午夜重置」彻底出局（旧的 38h47m / 66h 两个失败点只是上界的松弛版）。⇒ **运维口径 = 每天至少说一句，最好开盘前**：早晨聊过，当日 09:25 与 15:05 两点（跨度 5h40m）都落在 24h 内必达；**隔一整天没说话，下午那发就正好撞在 24h 线上阵亡**（12-08 活例：早盘 ✅、14:55 与 15:05 ❌）。容器隔夜重启既不修复也不破坏（12-07 与 12-08 同为 08:01 启动，唯一差异是年龄）。**升级当天一条注意**：年龄记在 state 新增的 `context_token_ms`，旧卷没有该字段 ⇒ 升到 0.12.0 后**到第一条入站之前 `context_token_age_secs` 是空的**（族别不受影响，靠 `errmsg` 已定）。两处附带行为变化：一次会话族被拒**不再冻结整个进程**的出站预算（旧版会起 120s 冷却，殃及此刻完全可写的其他会话），同一失效会话的后续主动推送**快速失败且不再烧发送配额**（robit 只在闸门翻转时吼一条 WARN ⇒ 日志一条、push_log 仍逐目标留痕）。部署零动作、**无需重扫码**（`wechat-state.json` 新增 `context_token_ms` 走 serde default，旧卷照常加载）。
+- **飞书通道（ADR-0033 / `06` P7-T29）**：新装部署从播种模板即有本节；**既有卷须手工补**（播种永不覆盖）——编辑 `/data/.robit/config.toml` 追加 `[channels.feishu_bot]` 的 `app_id` / `app_secret`（整串 `${ZIMU_FEISHU_*}` 占位）与 `[zimu.channels]` 的 `feishu = true`，`.env` 补那两个变量，再 `docker compose up -d`（env_file 变更 restart 不重读）。键名写错**静默失效**、不报错（§2 与 §7 那行）；**没有登录步骤**，起服即连。
 - 版本真值：`/api/health` 的 `version` 字段 = 镜像版本（与 git tag 一致）。
 - 回滚：compose `image:` 钉旧版 tag（如 `ghcr.io/leexgone/zimu:v0.1.0`）重新 up。
 
@@ -142,6 +148,8 @@ docker compose pull && docker compose up -d
 | 微信不应答 | 绑定白名单（助理接入屏待绑定列表）；token 失效看日志探测态（§3） |
 | QQ 不应答 | .env 凭据 + `[zimu.channels] qq=true` + 绑定；凭据闸门拒连看日志 |
 | 微信收不到推送（页面正常、`push_log` 里那几行 ok=false） | 直接读 `detail` 的族别（自 robit 0.12.0 已分型，`07` R22）：**`conversation not ready`** = 该 peer 的 `context_token` 太旧/会话过期 ⇒ 等冷却与重启都无效，**主人在微信里先说一句任何话**即解锁（想让早晨预警必达就开盘前聊一句；新鲜度是滚动 **≈24h**——20h27m 验通、24h43m 验死，不是自然日，见上条）。注意 `detail` 有**两种形态**：同一 peer 的**首条**被拒带 API 原文（`errcode=-2, errmsg=prepare failed`），其后被闸门拦下的行只有 `WeChat refuses sends to … until it sends us a message`（**不含 errcode**）⇒ 按 `conversation not ready` 关键词匹配，别只 grep `-2`。；**`rate limited`** = 真突发或本地预算排队 ⇒ 等冷却即可；`reason` 若是 `session expired` 则发消息也不管用，需重新激活/重登。另看 robit 那条 WARN 的 `family=token_rejected` / `reason` 与 `recent_sends_in_window` 对 `window_sends` 佐证（`context_token_age_secs` 在升级后到首条入站之前为空）。若是 `-14` 三连 error 加 `Platform disconnected`，那是凭据被别处扫码顶掉，唯一解 = 停服重扫码 + 重新绑定（`07` R14 / R20 / R22） |
+| 飞书一条消息都不收（页面显示在线、日志有「已连接」） | 先查**应用侧三件**（缺一即静默无入站，**飞书控制台都不报错**）：① 应用是否添加了**「机器人」应用能力**；② 「事件与回调」订阅方式是否为**使用长连接接收事件**；③ 事件列表里是否有 `im.message.receive_v1`（权限另需 `im:message` / `im:message.group_at_msg` / `im:resource`）。再查启动日志那条带 `app_id` 与 `app_secret_fp` 的 INFO：没出现 = `[channels.feishu_bot]` 段没生效——**该段无 `deny_unknown_fields`，键名写错即静默停用**（照播种模板逐键对）。仍无入站：核是否有**第二个实例同持该 app_id**（§2 单实例纪律）、手机端是否装了飞书、NAS 出站是否可达 `open.feishu.cn`；换过 `app_id` 或 `domain`（飞书 ↔ Lark）后 open_id 全部变、旧绑定集体失效（重绑是唯一解，见 ADR-0033） |
+| 飞书推送失败（`push_log` 那几行 ok=false） | 按 `detail` **分两族读，处置与微信那一行不同、别照抄**：**`is_rate_limited` 族** = 本地预算排队或平台反刷 ⇒ **等冷却即可**（飞书缺省 250ms 间隔 / 20 条每 30s / 冷却 15s / 排队上限 5000ms，见 §2 播种模板）；**「会话不可写」族**（卡片超 14 天 / 原地编辑触顶 / 机器人不在该群 / 消息体超限）= **等与重发同样无效，但不需要新入站解锁——下一条推送照发**（飞书主动推送无会话新鲜度窗口，与微信「需主人先在微信发一句话」是两个世界，`03` §12 / ADR-0033 D10） |
 | 智能体 `pip install` 报命令不存在 | **设计如此**（`07` B22）：烘焙层 `/opt/agent-env` 不含 pip——装包走 §4 第 2 层的卷上 venv（`/data/.venv-agent`），持久且容器重建不丢 |
 | 容器反复重启 | `docker compose logs`；卷权限（v0.1.2+ root 运行无需处理；v0.1.0/0.1.1 bind 挂载在 UGOS 上不支持，请升 v0.1.2+） |
 | 优雅关闭验证 | `docker compose stop zimu` 日志应见调度器/通道/SSE 关闭序列（STOPSIGNAL SIGINT，30s 宽限） |
@@ -176,7 +184,7 @@ docker compose pull && docker compose up -d
 - **网络**：专用桥接 `zimu-net`（固定名，UGOS 网络管理可见；子网 Docker 自动分配避免与局域网段冲突）——用户定义 bridge 自带容器名 DNS（`ZIMU_MARKET_URL=http://datafetch:8300`），sidecar 仅本网内可达、不映射宿主。
 - **端口面**：`8018:8080`（宿主 8018 → 容器 8080，容器内端口与 healthcheck 不动）局域网访问；服务无鉴权，**勿直接暴露公网**——公网需求自加反代 + 鉴权（ADR-0005 监听面纪律）。
 - **微信登录（NAS SSH 终端扫码，停服约定照旧）**：`docker compose stop zimu` → `docker compose run --rm -it --no-deps zimu robit-wechat login` → `docker compose start zimu`；token 失效态不停服重扫安全（60s 探测恢复）。
-- **通道启用**：改 `data/.robit/config.toml` 的 `[zimu.channels]` qq/wechat=true + `.env` 凭据 → `docker compose up -d`（env_file 变更需重建容器，restart 不重读）。
+- **通道启用**：改 `data/.robit/config.toml` 的 `[zimu.channels]` qq/wechat/feishu=true + `.env` 凭据 → `docker compose up -d`（env_file 变更需重建容器，restart 不重读）。飞书无登录步骤（§3 末），但要守 §2 的单实例纪律。
 - **升级**：`.env` 改 `ZIMU_VERSION=vX.Y.Z` → `docker compose pull && docker compose up -d`；回滚改回旧 tag 同命令。数据卷原样，人格不自动覆盖（§6）。
 - **备份**：NAS 快照/备份工具直接覆盖 `data/` 目录即可（含账本/人格/记忆/微信 state）；一致性要求高时先 `docker compose stop zimu` 再备（§5 同理）。微信 state 含凭据，备份按密钥纪律保管。
 - UGOS Docker 界面「项目/Compose」粘贴模板亦可，但 `.env` 须位于项目目录（env_file 相对路径）；SSH 方式目录自主、更直观。
