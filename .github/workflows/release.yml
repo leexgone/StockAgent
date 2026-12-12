@@ -229,5 +229,6 @@ jobs:
 
             - 镜像：`ghcr.io/${{ github.repository_owner }}/zimu` + `zimu-datafetch`（linux/amd64 + linux/arm64）
             - 微信登录（停服约定）：`docker compose stop zimu` → `docker compose run --rm -it --no-deps zimu robit-wechat login` → `docker compose start zimu`
+            - 飞书通道（自 v0.2.0，ADR-0033）：`.env` 填 `ZIMU_FEISHU_APP_ID` / `ZIMU_FEISHU_APP_SECRET` + 卷内 config 的 `[zimu.channels] feishu = true` → `docker compose up -d`；**无扫码、无登录步骤、无 state 文件**（应用令牌由服务自刷新），但同一 `app_id` 同一时刻只允许一个实例持有该凭据
             - 完整指南：[docs/08-release.md](https://github.com/${{ github.repository }}/blob/main/docs/08-release.md)
             - ⚠️ 首发布一次性：GHCR 两个 package 默认 private，需在 GitHub → Packages → Package settings 手动设 Public（docs/08 §8）
