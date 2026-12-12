@@ -7,6 +7,18 @@ version = "0.1.17"
 edition = "2021"
 
 # 共同演进（P2-T5 回路，见 docs/06-roadmap.md）：robit 全家消费 crates.io 正式版。
+# 0.13.0（2026-12-11）= 飞书前端到货（`07` R23 框架侧收口，接入方案 ADR-0033 / `06`
+# P7-T29）：新 crate `robit-feishu`（第三个平台前端，长连接事件模式收事件、卡片 JSON 2.0
+# 回复 + 回合内 `PATCH` 整卡原地编辑、`event_id` 幂等去重、两个独立节流面）。对本仓的
+# 升级面已逐行核过（`git diff v0.12.0 v0.13.0`）：**纯升版零行为变化**——robit-chatbot
+# 只加一个 caps 公开位 `edits_in_place`（`PlatformCaps` 本就 `#[non_exhaustive]` + `Default`，
+# QQ/微信取 `Default=false` ⇒ 编辑/提示/回合收尾逐字节走旧路，CHANGELOG 升级提示明记）；
+# rusqlite 仍 0.43 零连带；`PlatformAdapter` **无新方法**（两方法自 0.4.0 就在，是本仓
+# `BoundOnly` 此前漏转发，ADR-0033 D7 同批补）。注意 `PlatformCaps::feishu()` 三项实值与
+# 0.6.0 预留值不同（7400 字符 / `progress_hints = BestEffort` / 30MB），凡按预留值做的
+# 预期都要重算。连带影响一条如实记：飞书 vendored 长连接层把 `rustls-tls-webpki-roots`
+# 带进共享 feature ⇒ **robit-qq 的 TLS 信任库自此是 native ∪ webpki 并集**（robit
+# `docs/roadmap.md:113` 挂着给 qq 显式 `Connector::Rustls` 的待办，非本仓可控）。
 # 0.12.0（2026-12-07）= 子木第十轮移交 R22 落地（需求件 robit
 # `docs/robit-rfc-outbound-error-families.md` + 同名 design 件记拍板）：`ret=-2` 不再
 # 整族当反刷——新 `AgentError::ConversationNotReady { reason }`（NeedsInbound /
@@ -188,17 +200,21 @@ edition = "2021"
 # 升级版本前先想 robit 那边的节奏，约定见 CLAUDE.md；开发期可临时改回
 # git = "https://github.com/leexgone/robit", tag/rev = … 消费未发布改动。
 [workspace.dependencies]
-robit-ai = "0.12.0"
-robit-agent = "0.12.0"
-robit-web = "0.12.0"
+robit-ai = "0.13.0"
+robit-agent = "0.13.0"
+robit-web = "0.13.0"
 # PR3/T5 QQ 通道（ADR-0011）：robit-chatbot 平台无关基座（ChatbotManager/PlatformAdapter）
 # + robit-qq 平台 adapter（lib 面消费，二进制不复用）。
 # rusqlite 0.43 对齐由 robit-agent 传递依赖保证（libsqlite3-sys links 单例）。
-robit-chatbot = "0.12.0"
-robit-qq = "0.12.0"
+robit-chatbot = "0.13.0"
+robit-qq = "0.13.0"
 # P6-T2 微信通道（ADR-0017）：robit-wechat iLink Bot adapter（lib 面消费，
 # 登录走部署侧 CLI `robit-wechat login`，bin 不复用）。
-robit-wechat = "0.12.0"
+robit-wechat = "0.13.0"
+# P7-T29 飞书通道（ADR-0033）：robit-feishu 长连接 adapter（lib 面消费，bin 不复用）。
+# 与 QQ/微信不同——**无扫码登录、无 state 文件**，凭据只有 `[channels.feishu_bot]`
+# app_id/app_secret（租户 token 由框架缓存自刷新），故镜像内不需要它的 CLI。
+robit-feishu = "0.13.0"
 # [zimu.channels] 通道开关解析（拍板⑥）：robit 类型化 Config 不认识子木自有节、
 # 会静默忽略——子木侧对同一份 config.toml 做 raw 解析，两处读同一文件互不冲突。
 toml = "1.2"

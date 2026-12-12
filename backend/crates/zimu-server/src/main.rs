@@ -46,6 +46,7 @@
 
 mod agent_bridge;
 mod channel;
+mod feishu_channel;
 mod qq_channel;
 mod wechat_channel;
 
@@ -59,6 +60,7 @@ use std::time::Duration;
 use agent_bridge::{spawn_agent, AgentBridge};
 use channel::ChannelHandle;
 use anyhow::Context;
+use robit_feishu::FeishuPlatformAdapter;
 use robit_qq::QqPlatformAdapter;
 use robit_wechat::WechatPlatformAdapter;
 use zimu_market::client::{HttpMarketClient, DEFAULT_BASE_URL, DEFAULT_TIMEOUT};
@@ -102,6 +104,9 @@ struct AppState {
     /// 「未启用」与「离线」的区分依据（拍板⑤⑥——开关本体只在配置文件）
     qq_enabled: bool,
     wechat_enabled: bool,
+    /// 飞书通道在线位与开关快照（P7-T29/ADR-0033）：同 qq_online 口径
+    feishu_online: Arc<AtomicBool>,
+    feishu_enabled: bool,
     // 持仓存储（P4-T1）与行情路由（P4-T4）不从这里走：api_router 用独立状态 merge 进来
 }
 
@@ -117,6 +122,8 @@ async fn health(State(state): State<AppState>) -> Json<Health> {
         wechat_online: state.wechat_online.load(Ordering::SeqCst),
         qq_enabled: state.qq_enabled,
         wechat_enabled: state.wechat_enabled,
+        feishu_online: state.feishu_online.load(Ordering::SeqCst),
+        feishu_enabled: state.feishu_enabled,
         market_url: state.market_url.clone(),
     })
 }
@@ -284,9 +291,9 @@ async fn shutdown_signal(
 /// 日志放行的 target 清单（`build_log_filter` 的 host_targets，单一真值）。
 ///
 /// **平台 crate 在这里点名是双保险，不是唯一防线**：robit 0.11.0 起
-/// `build_log_filter` 内置白名单已含 `robit_wechat` / `robit_qq`，另加一条
-/// `robit` 前缀指令兜住后续新增平台 crate（`07` R3 补记的落点）。而 EnvFilter
-/// 对没有匹配 directive 的 target 默认**只放行 ERROR**——0.11.0 之前
+/// `build_log_filter` 内置白名单已含 `robit_wechat` / `robit_qq`（0.13.0 起再含
+/// `robit_feishu`），另加一条 `robit` 前缀指令兜住后续新增平台 crate（`07` R3 补记的
+/// 落点）。而 EnvFilter 对没有匹配 directive 的 target 默认**只放行 ERROR**——0.11.0 之前
 /// `robit_wechat` 的 -2 反刷事故 warn、poll loop 重启 warn、出站冷却恢复 info
 /// 全部静默（2026-12-04 事故：微信推送被服务端连拒，日志里一条线索都没有）。
 /// 显式列出仍留着，图两件事：读日志的人一眼看见放了谁；上游白名单再被删时
@@ -297,6 +304,7 @@ const LOG_TARGETS: &[&str] = &[
     "zimu_market",
     "robit_wechat",
     "robit_qq",
+    "robit_feishu",
 ];
 
 #[tokio::main]
@@ -460,11 +468,41 @@ async fn main() -> anyhow::Result<()> {
         }
     };
 
+    // 飞书通道（P7-T29/ADR-0033）：QQ 同款双闸门。与前两者的形态差 = **无扫码登录、
+    // 无 state 文件**（凭据只在 [channels.feishu_bot] + env，租户 token 框架自刷新），
+    // 入站是长连接事件模式（NAS 无公网地址也能收）；fatal 终态停止快速重建（D4），
+    // 单实例是运维纪律而非代码闸门（D5，robit 库层不持锁）。
+    let feishu_online = Arc::new(AtomicBool::new(false));
+    let feishu_active = feishu_channel::ActiveAdapter::default();
+    let feishu_channel = match (flags.feishu, agent.clone()) {
+        (true, Some(bridge)) => {
+            tracing::info!("飞书通道已启用（[zimu.channels].feishu=true）：supervisor 启动（长连接事件模式，ADR-0033）");
+            Some(feishu_channel::spawn(
+                bridge,
+                store.clone(),
+                working_dir.clone(),
+                feishu_online.clone(),
+                feishu_active.clone(),
+                pending.clone(),
+            ))
+        }
+        (true, None) => {
+            tracing::warn!("飞书通道已启用但 Web Agent 不可用（缺 robit 配置或启动失败）：通道跳过");
+            None
+        }
+        (false, _) => {
+            tracing::info!("飞书通道未启用（[zimu.channels].feishu 缺省停用，ADR-0011 拍板⑥）");
+            None
+        }
+    };
+
     // 推送通道组合（ADR-0017 D5 → ADR-0019 批面 → ADR-0020 单源）：按实际
     // spawn 的通道收集 caps 参数化闭包（全文透传，长度归 robit adapter），
     // 复合 pusher 顺序 OR——调度器 trait 为预警批面（轮内合并），文案组装在
     // combine 闭包内恰一次。手动问答推送（P7-T8）共享同一份闭包（clone 分发），
     // 不随 ZIMU_SCHEDULER_DISABLE 消失（手动推送与调度器无关）。
+    // 顺序 = push_log 时序（QQ → 微信 → 飞书）；**主面归属**（`07` C25）待观察期
+    // 数据拍板，届时改这里的收集顺序即可，零 schema/端点改动（ADR-0033 D1）。
     let mut push_channels: Vec<zimu_server::channel_push::ChannelPush> = Vec::new();
     if qq_channel.is_some() {
         push_channels.push(zimu_server::channel_push::make_channel_push::<QqPlatformAdapter>(
@@ -478,15 +516,24 @@ async fn main() -> anyhow::Result<()> {
             wechat_active.clone(),
         ));
     }
+    if feishu_channel.is_some() {
+        push_channels.push(zimu_server::channel_push::make_channel_push::<FeishuPlatformAdapter>(
+            store.clone(),
+            feishu_active.clone(),
+        ));
+    }
     let chat_push_channels = push_channels.clone();
 
-    // 优雅关闭句柄收集（QQ 先微信后，与启动序一致）
+    // 优雅关闭句柄收集（QQ → 微信 → 飞书，与启动序一致）
     let mut channel_handles: Vec<ChannelHandle> = Vec::new();
     if let Some(q) = qq_channel {
         channel_handles.push(q);
     }
     if let Some(w) = wechat_channel {
         channel_handles.push(w);
+    }
+    if let Some(f) = feishu_channel {
+        channel_handles.push(f);
     }
 
     // 调度与预警引擎（P4-T7，03 §12）：交易日盘中分钟级轮询（行情刷新 → 预警
@@ -595,6 +642,8 @@ async fn main() -> anyhow::Result<()> {
             wechat_online,
             qq_enabled: flags.qq,
             wechat_enabled: flags.wechat,
+            feishu_online,
+            feishu_enabled: flags.feishu,
         })
         // Web 上传（ADR-0015）：POST /api/chat multipart，自带 UploadState（与 AppState 解耦）
         .merge(zimu_server::chat_upload::router(upload_state))
@@ -656,6 +705,8 @@ mod tests {
             wechat_online: false,
             qq_enabled: false,
             wechat_enabled: false,
+            feishu_online: false,
+            feishu_enabled: false,
             market_url: "http://127.0.0.1:8300".into(),
         };
         let value = serde_json::to_value(&sample).expect("Health 可序列化");
@@ -719,6 +770,7 @@ mod tests {
             "zimu_market",
             "robit_wechat",
             "robit_qq",
+            "robit_feishu",
         ] {
             assert!(
                 LOG_TARGETS.contains(&t),
@@ -738,11 +790,15 @@ mod tests {
             directives.contains("robit_qq=info"),
             "robit_qq 未进 EnvFilter：QQ 通道诊断会被静默吞掉 → {directives}"
         );
+        assert!(
+            directives.contains("robit_feishu=info"),
+            "robit_feishu 未进 EnvFilter：飞书长连接诊断（单实例 WARN、频控冷却、重连）会被静默吞掉 → {directives}"
+        );
         // ② 上游默认值：宿主不点名平台 crate 时，robit 自己的白名单 + `robit`
         // 前缀兜底应当放行。断的是 robit 侧回归（07 R3 补记已闭环，别让它在
         // 下一次升级里悄悄退回去）。
         let upstream = robit_ai::build_log_filter(None, &["zimu_server"], &[]).to_string();
-        for t in ["robit_wechat", "robit_qq"] {
+        for t in ["robit_wechat", "robit_qq", "robit_feishu"] {
             assert!(
                 upstream.contains(&format!("{t}=info")),
                 "robit 内置白名单不再放行 {t}：升级请回看 07 R3 补记 → {upstream}"

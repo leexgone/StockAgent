@@ -9,5 +9,7 @@
   "wechat_online": false,
   "qq_enabled": false,
   "wechat_enabled": false,
+  "feishu_online": false,
+  "feishu_enabled": false,
   "market_url": "http://127.0.0.1:8300"
 }

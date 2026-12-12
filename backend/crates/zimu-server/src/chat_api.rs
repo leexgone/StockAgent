@@ -154,7 +154,7 @@ async fn reset_session(State(st): State<ChatState>) -> Response {
     operation_id = "chat_push_last",
     tag = "system",
     responses(
-        (status = 200, description = "手动问答推送（P7-T8，03 §12）：取档案最后一条已归档 assistant 消息推给微信/QQ 全部绑定会话（kind chat_push，全文透传——长度守卫归 robit adapter，R16）。ok=送达至少一通道；双通道均未启用 ok=false 如实说明；逐会话细节在 push_log。流式中途点击取上一条完成消息，不等待在途轮次。", body = ChatPushResult),
+        (status = 200, description = "手动问答推送（P7-T8，03 §12）：取档案最后一条已归档 assistant 消息推给**全部已启用的 IM 通道**的绑定会话（当前 QQ / 微信 / 飞书，kind chat_push，全文透传——长度守卫归 robit adapter，R16）。ok=送达至少一通道；未启用任何通道 ok=false 如实说明；逐会话细节在 push_log。流式中途点击取上一条完成消息，不等待在途轮次。", body = ChatPushResult),
         (status = 400, description = "档案里没有可推送的助手消息（bad_input）", body = ApiError),
         (status = 500, description = "存储层内部错误", body = ApiError),
     )
@@ -182,7 +182,7 @@ async fn push_last(State(st): State<ChatState>) -> Response {
     if st.push.is_empty() {
         return Json(ChatPushResult {
             ok: false,
-            detail: "微信/QQ 通道均未启用，无法推送（通道开关见 backend/.robit/config.toml）".into(),
+            detail: "未启用任何 IM 通道，无法推送（开关见服务器配置文件的 [zimu.channels]）".into(),
         })
         .into_response();
     }

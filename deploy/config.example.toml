@@ -66,10 +66,40 @@ app_secret = "${ZIMU_QQ_APP_SECRET}"
 #   typing = false            # 或 typing_refresh_secs = 0 → 只发一次不刷新
 # 既有卷的本节同样需手工补（播种永不覆盖），详见 docs/08 §6。
 
+# ── 飞书通道（P7-T29 / ADR-0033）：凭据 = 企业自建应用 app_id + app_secret ──────────
+# 与微信的根本差别：**无扫码登录、无 state 文件**——租户 token 由框架缓存并提前自刷新，
+# 所以 ADR-0017 那套「停服扫码 + 含凭据的 state 文件要备份」在这条通道上不存在；
+# 凭据只来自本节 + env（容器 = 根 .env 的 ZIMU_FEISHU_APP_ID / ZIMU_FEISHU_APP_SECRET）。
+# 应用侧要配满四件（缺一即一条消息都收不到，而飞书控制台不报错，docs/08 §7）：
+#   ① 建「企业自建应用」并添加**「机器人」应用能力**；② 权限开通 im:message /
+#   im:message.group_at_msg / im:resource；③ 「事件与回调」订阅方式选**使用长连接接收事件**
+#   （NAS 出站即可，无需公网回调地址）；④ 同页添加事件 im.message.receive_v1。
+# 运维纪律：同一 app_id 同一时刻只允许一个实例持有该凭据（长连接是集群模式不广播，
+# 多实例只有其一随机收到事件——docs/08 §2 单实例纪律）。
+[channels.feishu_bot]
+app_id = "${ZIMU_FEISHU_APP_ID}"
+app_secret = "${ZIMU_FEISHU_APP_SECRET}"
+# 可选键（不写即用飞书口径缺省；取消注释时注意键序——一旦声明下面的子段就不能再补父段键）：
+#   domain = "https://open.larksuite.com"  # 缺省即飞书域名，只有 Lark（国际版）才需要写
+#   edit_min_interval_ms = 250             # 同一张卡两次原地编辑的最小间隔，缺省 250、下限钳 50
+# 出站预算子段（键名逐个如下；**飞书缺省 = 250ms 间隔 / 20 条每 30s / 冷却 15s / 排队上限 5000ms**，
+# 刻意不同于微信的 2000ms / 10 条每 180s / 120s，别照抄微信那组）：
+#   [channels.feishu_bot.rate_limit]
+#   enabled = true
+#   min_interval_ms = 250
+#   window_sends = 20
+#   window_secs = 30
+#   cooldown_secs = 15
+#   max_wait_ms = 5000
+# ⚠️ 本节（含 rate_limit 子段）没有 deny_unknown_fields——键名写错不报错、被静默忽略，
+# 该通道等于没启用。排障第一步是查启动日志里那条带 app_id 与 app_secret_fp 的 INFO，
+# 而不是等界面报错（docs/08 §7）。
+
 # ── 子木自有节：通道启用开关（robit 类型化解析忽略本节，两边读同一文件互不冲突）──
 [zimu.channels]
 qq = false
 wechat = false
+feishu = false
 
 [app]
 # ADR-0014 拍板：确认关闭、自动执行（工具无沙箱，人格纪律 + 绑定白名单 + 域校验
@@ -88,7 +118,7 @@ log_file = true
 
 # ── 计划任务（robit 0.7.0 M1，ADR-0022 启用，仅 IM 通道生效）──
 # ChatbotManager 官方接线：enabled=true 即自启停调度器、逐会话挂上下文，宿主零代码。
-# 微信/QQ 绑定会话可自然语言创建提醒/周期任务 + /schedule 直管；Web/CLI 工具注册
+# 微信/QQ/飞书 绑定会话可自然语言创建提醒/周期任务 + /schedule 直管；Web/CLI 工具注册
 # 但无调度上下文，调用如实报不可用（robit 0.8.0 的 M2 Web 接线件不消费，ADR-0022 补记）。任务触发 = 无人值守自主回合，
 # auto_approve=true 下创建/编辑直接执行（信任边界明示于 ADR-0022：绑定白名单 +
 # 人格纪律承接，自主回合不扩张授权）。其余字段吃 robit 缺省：

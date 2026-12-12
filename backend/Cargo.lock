@@ -805,6 +805,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "either"
+version = "1.19.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "0e9c71c2167ca323c882b99918929403426e2373ea17242ff5653e0d5e1058be"
+
+[[package]]
 name = "email_address"
 version = "0.2.10"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1501,6 +1507,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "a6cb138bb79a146c1bd460005623e142ef0181e3d0219cb493e02f7d08a35695"
 
 [[package]]
+name = "itertools"
+version = "0.15.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "8b4baf93f58d4425749ca49a51c50ebab072c5df6994d08fed93541c331481dc"
+dependencies = [
+ "either",
+]
+
+[[package]]
 name = "itoa"
 version = "1.0.19"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2115,6 +2130,29 @@ dependencies = [
 ]
 
 [[package]]
+name = "prost"
+version = "0.14.6"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "3ef0b569d1d907ab3a28596aee62cf1f61dacb0529a4bedcd8e7460e2d5228b4"
+dependencies = [
+ "bytes",
+ "prost-derive",
+]
+
+[[package]]
+name = "prost-derive"
+version = "0.14.6"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "1ad9c5423459fa2f729b8d9235fab810aa29628b171467744fc86d21460ad70d"
+dependencies = [
+ "anyhow",
+ "itertools",
+ "proc-macro2",
+ "quote",
+ "syn 2.0.119",
+]
+
+[[package]]
 name = "pulldown-cmark"
 version = "0.13.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2432,9 +2470,9 @@ dependencies = [
 
 [[package]]
 name = "robit-agent"
-version = "0.12.0"
+version = "0.13.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e8d481623e57675931c1b36c82c6eb12d63dd9a107dcd36136c1f23068c21cc4"
+checksum = "6c17d812c14cbd62a890cfe95186cd61cc94381e508fc4962293b540761bc6c6"
 dependencies = [
  "anyhow",
  "async-openai",
@@ -2466,9 +2504,9 @@ dependencies = [
 
 [[package]]
 name = "robit-ai"
-version = "0.12.0"
+version = "0.13.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "48c78fdeff64f7fe4bd5055fc723e04c9ad772647f5b92baeb5f2c7736569470"
+checksum = "dc397e3e564053dde266d79811d32814e629bee534de237a1cc5f61fdf8487dc"
 dependencies = [
  "async-openai",
  "bytes",
@@ -2488,9 +2526,9 @@ dependencies = [
 
 [[package]]
 name = "robit-chatbot"
-version = "0.12.0"
+version = "0.13.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b379f06481f77c9a15ff7ff5dcd087cf0e8e7eccc946799297a2f17e22fe19e4"
+checksum = "26f785e0654b41944614ef1036da47f520b9b36a54ecbc59178eec2d1624abf4"
 dependencies = [
  "async-trait",
  "chrono",
@@ -2508,10 +2546,38 @@ dependencies = [
 ]
 
 [[package]]
-name = "robit-qq"
-version = "0.12.0"
+name = "robit-feishu"
+version = "0.13.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "37ef3a41137e7d8d390d6de394e9e683f465d1a933520aad26040c3cda4abda3"
+checksum = "a920c19d9934bbd13e3d0360b8aff7c09e2dcd19b66ce81ee358c8141566e115"
+dependencies = [
+ "async-trait",
+ "base64 0.23.1",
+ "clap",
+ "futures-util",
+ "prost",
+ "reqwest",
+ "robit-agent",
+ "robit-ai",
+ "robit-chatbot",
+ "rustls",
+ "serde",
+ "serde_json",
+ "thiserror",
+ "tokio",
+ "tokio-tungstenite",
+ "tokio-util",
+ "tracing",
+ "tracing-subscriber",
+ "url",
+ "webpki-roots 1.0.12",
+]
+
+[[package]]
+name = "robit-qq"
+version = "0.13.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "134cab55b679dbe80b866e64ea1a993848bf2de345564633e537c633e4605845"
 dependencies = [
  "async-trait",
  "base64 0.23.1",
@@ -2533,9 +2599,9 @@ dependencies = [
 
 [[package]]
 name = "robit-web"
-version = "0.12.0"
+version = "0.13.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "9c680672337e25b120faae804618a258cf7833ddea90e56fd0b3fcbad6f49eac"
+checksum = "e632ab7574a2db402732724a4d67759411bcd588814a7ba50ad02891756e4035"
 dependencies = [
  "async-trait",
  "robit-agent",
@@ -2547,9 +2613,9 @@ dependencies = [
 
 [[package]]
 name = "robit-wechat"
-version = "0.12.0"
+version = "0.13.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "01e2c5deccb14e8f9daee8ecf43efc7b42a00b8f0bcde4d29c1c4f24b3e2c048"
+checksum = "81abdd0a0e026c7615ad6d4e89ecea478dba98afe5ffeb566ad6cabe72b37ee9"
 dependencies = [
  "aes",
  "async-trait",
@@ -2630,6 +2696,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "48e13bd8c0e9365c43cfa5c9e8f9ad49d3c8444926c9aac819e0e4dc503c8fdf"
 dependencies = [
  "aws-lc-rs",
+ "log",
  "once_cell",
  "rustls-pki-types",
  "rustls-webpki",
@@ -3196,6 +3263,7 @@ dependencies = [
  "tokio",
  "tokio-rustls",
  "tungstenite",
+ "webpki-roots 0.26.11",
 ]
 
 [[package]]
@@ -3698,6 +3766,24 @@ dependencies = [
 ]
 
 [[package]]
+name = "webpki-roots"
+version = "0.26.11"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "521bc38abb08001b01866da9f51eb7c5d647a19260e00054a8c7fd5f9e57f7a9"
+dependencies = [
+ "webpki-roots 1.0.12",
+]
+
+[[package]]
+name = "webpki-roots"
+version = "1.0.12"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "7265c9301c16a8711c992c2d8da90ee77ef54b1ed51482d6dfeb00dc756b1297"
+dependencies = [
+ "rustls-pki-types",
+]
+
+[[package]]
 name = "weezl"
 version = "0.1.12"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4081,6 +4167,7 @@ dependencies = [
  "robit-agent",
  "robit-ai",
  "robit-chatbot",
+ "robit-feishu",
  "robit-qq",
  "robit-web",
  "robit-wechat",

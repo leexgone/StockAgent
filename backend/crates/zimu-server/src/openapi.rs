@@ -114,6 +114,13 @@ pub struct Health {
     pub qq_enabled: bool,
     /// 微信通道启用开关快照（启动时 [zimu.channels].wechat）：口径同 qq_enabled
     pub wechat_enabled: bool,
+    /// 飞书通道在线状态（ADR-0033，长连接事件模式）：口径同 qq_online。
+    /// false = 未启用 / 未连上 / 长连接被永久拒（致命终态后本通道不再重建，需改配置并重启）。
+    /// **注意语义差**：`connect()` 不等首次握手，故 true 是「链路已起」——握手失败会在
+    /// 秒级内翻回 false，界面短暂显示在线属实现事实，非谎报。
+    pub feishu_online: bool,
+    /// 飞书通道启用开关快照（启动时 [zimu.channels].feishu）：口径同 qq_enabled
+    pub feishu_enabled: bool,
     /// 行情 sidecar 基地址（是否在线由 /api/market/status 探测，health 不打网络）
     pub market_url: String,
 }

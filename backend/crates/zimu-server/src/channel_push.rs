@@ -196,21 +196,31 @@ pub async fn push_to_bound<T: PlatformAdapter>(
                 tracing::info!(channel, kind, subject, chat_id = %t.chat_id, "推送已送达");
             }
             SendOutcome::NotReady => {
-                // `-2 / prepare failed` 的**主族**（12-07 真机定案，`07` R22）：该 peer 的
-                // `context_token` 距上次入站太久被服务端拒——iLink 协议把 `ret:-2` 定为
-                // 「参数错误 / 检查请求体」，社区实测「会话过期后连空 token 的文本也回
-                // prepare failed」。**等与重启都无效**：robit 0.12.0 起该 peer 挂 not-ready
-                // 闸门（新入站即清除），后续主动推送快速失败、不再烧发送配额。
-                // 用户侧唯一解 = 先在微信里说一句话。顶号是另一码（三条 `errcode=-14`
-                // ERROR + `Platform disconnected`，12-02 17:29 实证），别与本族混。
+                // **处置指引按通道分写**（ADR-0033 D10）：本族在两个通道上成因不同，
+                // 混成一句就是在给飞书主人开一张微信的药方。
+                // - 微信（12-07 真机定案，`07` R22）：该 peer 的 `context_token` 距上次
+                //   入站太久被拒——iLink 把 `ret:-2` 定为「参数错误 / 检查请求体」，社区
+                //   实测「会话过期后连空 token 的文本也回 prepare failed」；robit 0.12.0
+                //   起该 peer 挂 not-ready 闸门（新入站即清除）。唯一解 = 主人先在微信
+                //   说一句话。顶号是另一码（三条 `errcode=-14` ERROR，12-02 17:29 实证），
+                //   别与本族混。
+                // - 飞书（robit 0.13.0 `Reject::NotWritable` 族 → `ConversationNotReady`）：
+                //   **没有新鲜度窗口**，同族来自「这条消息本身写不进去」——卡片超 14 天 /
+                //   编辑次数触顶 / 机器人不在群 / 消息体超限。等与重发同样无效，但**下一条
+                //   推送照发**，不需要任何新入站解锁。
+                let remedy = match channel {
+                    "wechat" => "需主人先在微信发一句话激活会话",
+                    "feishu" => "该消息本身不可写（超期/触顶/不在群/超限），飞书无会话新鲜度窗口，后续推送照发",
+                    _ => "需该会话一次新入站解锁",
+                };
                 tracing::warn!(
                     channel,
                     kind,
                     subject,
                     chat_id = %t.chat_id,
                     detail = %note,
-                    "推送未送达：会话此刻不可写（-2 会话族）——重试、重启、等冷却都无效，\
-                     需主人先在微信发一句话激活会话；按 ADR-0011 不补投，本条仅留痕 push_log"
+                    "推送未送达：会话此刻不可写——重试、重启、等冷却都无效，{remedy}；\
+                     按 ADR-0011 不补投，本条仅留痕 push_log"
                 );
             }
             SendOutcome::Limited => {

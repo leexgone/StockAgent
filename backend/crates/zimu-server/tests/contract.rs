@@ -618,7 +618,7 @@ async fn live_responses_and_samples_pass_schema() {
     let (s, b) = post(&http, &base, "/api/chat/push_last", json!(null)).await;
     assert_eq!(s, 200);
     assert_eq!(b["ok"], json!(false));
-    assert!(b["detail"].as_str().unwrap().contains("均未启用"));
+    assert!(b["detail"].as_str().unwrap().contains("未启用任何 IM 通道"));
     check(&doc, "chat_push_last", "post", "/api/chat/push_last", 200, &b);
 
     let (s, b) = post(&http, &base, "/api/chat/reset", json!(null)).await;
@@ -708,6 +708,47 @@ async fn live_responses_and_samples_pass_schema() {
     let (s, b) = delete(&http, &base, "/api/channel_bindings/wechat/private:WXNEW").await;
     assert_eq!(s, 404);
     assert_eq!(b["error"], json!("no_binding"));
+
+    // ---- 飞书绑定回环（ADR-0033 D2）：通道词汇表零改动即消费新通道 ----
+    // 本批接入的**契约面证据**：channel 列是自由字符串（v4 建表无 CHECK）、四个端点
+    // 无一处平台特判，故新增通道不需要迁移也不需要新端点——这里跑一次完整回环，
+    // 免得"应该兼容"停留在推断。chat_id 用飞书真实形态 `user:{open_id}`（robit
+    // inbound_map.rs:82-91），它同时是出站寻址协议（前缀定 receive_id_type）。
+    let (s, b) = post(
+        &http,
+        &base,
+        "/api/channel_bindings",
+        json!({"channel": "feishu", "chat_id": "user:ou_feishu_owner", "kind": "private", "label": "飞书回环"}),
+    )
+    .await;
+    assert_eq!(s, 200);
+    assert_eq!(b["channel"], json!("feishu"));
+    assert_eq!(b["active"], json!(true));
+
+    // channel 过滤按通道隔离（feishu 行不与 qq/wechat 串台）
+    let (s, b) = get(&http, &base, "/api/channel_bindings?channel=feishu").await;
+    assert_eq!(s, 200);
+    assert_eq!(b.as_array().unwrap().len(), 1);
+    assert_eq!(b[0]["chat_id"], json!("user:ou_feishu_owner"));
+    assert_eq!(b[0]["kind"], json!("private"));
+
+    // 群聊键**存得下**（后端不拒，kind 只校验 private/group）：D6 的「首发不放行」
+    // 是界面与流程闸门，不是 API 特判——改判 `07` C26 时后端零改动。
+    let (s, _b) = post(
+        &http,
+        &base,
+        "/api/channel_bindings",
+        json!({"channel": "feishu", "chat_id": "chat:oc_feishu_group", "kind": "group", "label": "群聊形态可存"}),
+    )
+    .await;
+    assert_eq!(s, 200, "feishu+group 不拒（词汇向前兼容，ADR-0017 D5）");
+
+    // 解绑两行（不留残余给后续断言）
+    for id in ["user:ou_feishu_owner", "chat:oc_feishu_group"] {
+        let path = "/api/channel_bindings/feishu/".to_string() + id;
+        let (s, _) = delete(&http, &base, &path).await;
+        assert_eq!(s, 200, "解绑 {id}");
+    }
 
     // ---- 待绑定队列（ADR-0017 D3 补记）：观察自动列出 → 一键绑定即移除 ----
     let (s, b) = get(&http, &base, "/api/channel_bindings/pending").await;

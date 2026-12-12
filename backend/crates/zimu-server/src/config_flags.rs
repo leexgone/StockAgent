@@ -11,17 +11,19 @@
 use std::path::{Path, PathBuf};
 
 /// 通道开关位。新通道到货时在 `ChannelFlags` 加字段（`wechat` 已随
-/// ADR-0017 接线：true 且 Web Agent 在位 → wechat_channel supervisor 启动）。
+/// ADR-0017 接线、`feishu` 已随 ADR-0033 接线：true 且 Web Agent 在位 →
+/// 对应通道 supervisor 启动）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ChannelFlags {
     pub qq: bool,
     pub wechat: bool,
+    pub feishu: bool,
 }
 
 impl Default for ChannelFlags {
     fn default() -> Self {
         // 拍板⑥：缺省停用——没有 [zimu.channels] 就没有任何 IM 通道
-        Self { qq: false, wechat: false }
+        Self { qq: false, wechat: false, feishu: false }
     }
 }
 
@@ -71,6 +73,9 @@ fn read_flags(doc: &toml::Value) -> ChannelFlags {
     if let Some(b) = channels.get("wechat").and_then(|v| v.as_bool()) {
         f.wechat = b;
     }
+    if let Some(b) = channels.get("feishu").and_then(|v| v.as_bool()) {
+        f.feishu = b;
+    }
     f
 }
 
@@ -98,15 +103,19 @@ mod tests {
     fn missing_section_means_all_disabled() {
         let f = parse_flags("[providers.qwen]\napi_key = \"${X}\"\n");
         assert_eq!(f, ChannelFlags::default());
-        assert!(!f.qq && !f.wechat, "fail-closed：没有 [zimu.channels] 就没有通道");
+        assert!(!f.qq && !f.wechat && !f.feishu, "fail-closed：没有 [zimu.channels] 就没有通道");
     }
 
     #[test]
     fn explicit_booleans_are_honored() {
         let f = parse_flags("[zimu.channels]\nqq = true\nwechat = false\n");
         assert!(f.qq && !f.wechat);
-        let f = parse_flags("[zimu.channels]\nqq = true\nwechat = true\n");
-        assert!(f.qq && f.wechat);
+        let f = parse_flags("[zimu.channels]\nqq = true\nwechat = true\nfeishu = true\n");
+        assert!(f.qq && f.wechat && f.feishu);
+        // 三通道开关互相独立：只开飞书不放行另两条（观察期「微信主面 + 飞书并行」
+        // 与「飞书单跑」两种形态都靠这个独立性成立）
+        let f = parse_flags("[zimu.channels]\nfeishu = true\n");
+        assert!(f.feishu && !f.qq && !f.wechat, "逐键独立判定，缺省位仍停用");
     }
 
     #[test]
@@ -116,6 +125,8 @@ mod tests {
         assert!(!f.qq);
         let f = parse_flags("[zimu.channels]\nqq = 1\n");
         assert!(!f.qq);
+        let f = parse_flags("[zimu.channels]\nfeishu = \"true\"\nfeishu2 = true\n");
+        assert!(!f.feishu, "字符串值与拼错的键都不点亮飞书（[channels.feishu_bot] 段同样无 deny_unknown_fields）");
     }
 
     #[test]

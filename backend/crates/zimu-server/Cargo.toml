@@ -18,6 +18,10 @@ robit-chatbot.workspace = true
 robit-qq.workspace = true
 # P6-T2 微信通道（ADR-0017）：ChatbotManager<BoundOnly<WechatPlatformAdapter>> 双 manager
 robit-wechat.workspace = true
+# P7-T29 飞书通道（ADR-0033）：ChatbotManager<BoundOnly<FeishuPlatformAdapter>> 三 manager
+# （lib 面消费；其 bin 是独立机器人宿主，与 robit-wechat 不同——**飞书无扫码登录**，
+# 部署侧不需要它的 CLI）
+robit-feishu.workspace = true
 # T5 通道开关：raw 解析 [zimu.channels]（robit 类型化面看不见自有节）
 toml.workspace = true
 tokio.workspace = true

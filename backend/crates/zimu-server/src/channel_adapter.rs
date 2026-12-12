@@ -14,14 +14,18 @@
 //!   静态转发即可，装饰器不改变平台能力宣称；
 //! - **trait 的默认方法也必须逐条转发**（ADR-0032）：默认实现是 no-op / 读 caps，
 //!   平台真实现另有更精确的判定——`set_typing` + `typing_enabled` 即此例（不转发
-//!   则装饰器静默吞掉微信「正在输入」，且无视 `typing = false` 的显式关闭）。
-//!   robit 每加一个默认方法，这里都要过一遍（守卫测试 `boundonly_forwards_typing`）。
+//!   则装饰器静默吞掉微信「正在输入」，且无视 `typing = false` 的显式关闭）；
+//!   `send_message_best_effort` + `hint_policy` 同族第二面（ADR-0033 D7）：前者不转发
+//!   即吃 trait 默认「转调 send_message」，飞书/微信的「预算满即跳过、零请求」语义
+//!   消失，进度提示反过去占 per-chat 发送额度；后者不转发即按 caps 决策略过配置的
+//!   instance 级覆盖。robit 每加一个默认方法，这里都要过一遍（守卫测试
+//!   `boundonly_forwards_typing` / `boundonly_forwards_best_effort_and_hint_policy`）。
 
 use std::sync::Arc;
 
 use async_trait::async_trait;
 use robit_agent::error::Result;
-use robit_chatbot::{PlatformAdapter, PlatformCaps, PlatformEvent, SendResult, UploadResult};
+use robit_chatbot::{HintPolicy, PlatformAdapter, PlatformCaps, PlatformEvent, SendResult, UploadResult};
 
 use crate::holdings_api::SharedStore;
 use crate::pending_bindings::PendingBindings;
@@ -130,6 +134,25 @@ impl<T: PlatformAdapter + 'static> PlatformAdapter for BoundOnly<T> {
     fn typing_enabled(&self) -> bool {
         self.inner.typing_enabled()
     }
+
+    /// **尽力而为出站必须转发**（ADR-0033 D7，与 typing 同族第二面）：robit 基座的
+    /// 进度提示投递走的就是这个方法（`manager.rs:95` `PlatformSenderBridge` →
+    /// `send_message_best_effort`），而 trait 默认实现是「转调 `send_message` 并
+    /// `map(Some)`」——不覆写就等于把飞书的 `WaitMode::Final`（必达、排队等预算、
+    /// 失败硬 `Err`）塞给一条本可丢弃的提示：提示开始**占 per-chat 发送额度**，
+    /// 正是框架刻意要避免的那件事（robit CHANGELOG 0.13.0 飞书段）。微信侧
+    /// `platform.rs:1310` 有同款真实现（配额紧张跳过）。
+    async fn send_message_best_effort(&self, chat_id: &str, text: &str) -> Result<Option<SendResult>> {
+        self.inner.send_message_best_effort(chat_id, text).await
+    }
+
+    /// 提示策略同样转发（同族）：微信的 `hint_policy` 读 `[channels.wechat_bot]`
+    /// 的 instance 级配置门（`platform.rs:1272`），trait 默认实现读
+    /// `capabilities().progress_hints`——不转发就绕过操作者的显式配置。当前部署
+    /// 未配 `progress_hint` 故行为逐位不变（由守卫测试钉住这一判定，不靠推断）。
+    fn hint_policy(&self) -> HintPolicy {
+        self.inner.hint_policy()
+    }
 }
 
 #[cfg(test)]
@@ -221,14 +244,21 @@ mod tests {
         }
     }
 
-    /// typing 专用装饰对象（守卫测试用，不复用 `mock_platform!`：宏按 (名字, caps)
-    /// 生成，容不下「实例级策略」这一维）。两侧形状刻意互相矛盾——
-    /// `capabilities()` 宣称支持 typing（wechat 真值），实例 `typing_enabled` 报 false
-    /// （模拟操作者在 `[channels.wechat_bot] typing = false` 显式关闭）：
-    /// 默认实现看 caps、真转发看实例，一眼分辨装饰器有没有把方法交下去。
+    /// typing 与 best-effort 专用装饰对象（守卫测试用，不复用 `mock_platform!`：宏按
+    /// (名字, caps) 生成，容不下「实例级策略」这一维）。四处形状刻意与 caps 宣称互相
+    /// 矛盾——`capabilities()` 报 wechat 真值（supports_typing=true、
+    /// progress_hints=Off），实例面却 `typing_enabled=false`（模拟 `typing = false`
+    /// 显式关闭）、`hint_policy=Always`（模拟配置覆盖）、`send_message_best_effort`
+    /// 返回 `Ok(None)` 且**不进 sent**（模拟预算满即跳过）：
+    /// 默认实现看 caps / 转调 send_message、真转发看实例，一眼分辨吃没吃。
     struct TypingMock {
         lights: std::sync::Mutex<Vec<(String, bool)>>,
+        sent: std::sync::Mutex<Vec<(String, String)>>,
         enabled: bool,
+        /// best-effort 调用记录（与 sent 分开：走了 send_message 就说明没转发）
+        skipped: std::sync::Mutex<Vec<String>>,
+        /// instance 级提示策略覆盖（微信 `progress_hint` 配置门的同形替身）
+        hint: Option<HintPolicy>,
     }
 
     #[async_trait]
@@ -242,7 +272,8 @@ mod tests {
         async fn recv_event(&self) -> Result<PlatformEvent> {
             Err(robit_agent::error::AgentError::InternalError("本测试不喂入站事件".into()))
         }
-        async fn send_message(&self, _chat_id: &str, _text: &str) -> Result<SendResult> {
+        async fn send_message(&self, chat_id: &str, text: &str) -> Result<SendResult> {
+            self.sent.lock().unwrap().push((chat_id.into(), text.into()));
             Ok(SendResult { msg_id: "mock".into() })
         }
         async fn set_typing(&self, chat_id: &str, active: bool) -> Result<()> {
@@ -251,6 +282,13 @@ mod tests {
         }
         fn typing_enabled(&self) -> bool {
             self.enabled
+        }
+        async fn send_message_best_effort(&self, chat_id: &str, _text: &str) -> Result<Option<SendResult>> {
+            self.skipped.lock().unwrap().push(chat_id.into());
+            Ok(None)
+        }
+        fn hint_policy(&self) -> HintPolicy {
+            self.hint.unwrap_or_else(|| Self::capabilities().progress_hints)
         }
     }
 
@@ -263,7 +301,13 @@ mod tests {
     #[tokio::test]
     async fn boundonly_forwards_typing() {
         let store = tmp_store("typing");
-        let inner = Arc::new(TypingMock { lights: std::sync::Mutex::new(Vec::new()), enabled: false });
+        let inner = Arc::new(TypingMock {
+            lights: std::sync::Mutex::new(Vec::new()),
+            sent: std::sync::Mutex::new(Vec::new()),
+            enabled: false,
+            skipped: std::sync::Mutex::new(Vec::new()),
+            hint: None,
+        });
         let adapter = BoundOnly::new(inner.clone(), store, "wechat", Default::default());
 
         assert!(
@@ -283,5 +327,48 @@ mod tests {
             ],
             "set_typing 未转发则 trait 默认 no-op 把灯吃掉"
         );
+
+        // hint_policy 未配置时回落 caps（wechat = Off）：这是「本批转发不改变微信
+        // 现有行为」的钉子——部署未配 `progress_hint`，装饰前后取值必须同为 Off
+        assert_eq!(
+            adapter.hint_policy(),
+            PlatformCaps::wechat().progress_hints,
+            "未配置覆盖时 hint_policy 应回落 caps（现网缺省形态，转发前后逐位一致）"
+        );
+    }
+
+    /// 尽力而为出站与提示策略必须穿透装饰器（ADR-0033 D7，`07` R23 消费前置）。
+    /// 钉住两条失效面：
+    /// ① `send_message_best_effort` 不转发 → trait 默认实现转调 `send_message`，
+    ///    本可丢弃的进度提示改走「必达」模式：占 per-chat 发送额度、失败硬 Err，
+    ///    且 inner 的 `Ok(None)`（跳过信号）被替换成 `Some(..)`——基座据此认为已投递；
+    /// ② `hint_policy` 不转发 → 按 caps 决策，绕过操作者的 instance 级配置覆盖
+    ///    （与 `typing_enabled` 同族，`wechat` caps 是 Off、配置门可翻 Always）。
+    /// 飞书到货前本仓不可见（微信缺省 Off 且无群），到券后就是提示烧发送额度的实伤。
+    #[tokio::test]
+    async fn boundonly_forwards_best_effort_and_hint_policy() {
+        let store = tmp_store("best-effort");
+        let inner = Arc::new(TypingMock {
+            lights: std::sync::Mutex::new(Vec::new()),
+            sent: std::sync::Mutex::new(Vec::new()),
+            enabled: true,
+            skipped: std::sync::Mutex::new(Vec::new()),
+            hint: Some(HintPolicy::Always),
+        });
+        let adapter = BoundOnly::new(inner.clone(), store, "wechat", Default::default());
+
+        // ① 跳过语义必须原样抵达调用方
+        let got = adapter.send_message_best_effort("user:OU", "正在看行情…").await.unwrap();
+        assert!(got.is_none(), "inner 报「预算满即跳过」返回 None，未转发则默认实现把它变成 Some");
+        assert_eq!(inner.skipped.lock().unwrap().as_slice(), ["user:OU".to_string()]);
+        assert!(inner.sent.lock().unwrap().is_empty(), "best_effort 未转发 ⇒ 掉进 send_message ⇒ 提示真占发送额度");
+
+        // ② 配置覆盖必须穿透（caps 宣称 Off，实例配 Always）
+        assert_eq!(
+            adapter.hint_policy(),
+            HintPolicy::Always,
+            "hint_policy 未转发则读 wechat caps 得 Off，操作者的显式配置被静默吞掉"
+        );
+        // 出站不拦纪律不变：best_effort 不查绑定表（未绑定会话同样透传给 inner）
     }
 }

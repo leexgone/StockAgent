@@ -212,7 +212,7 @@ async fn push_last_without_assistant_message_is_400() {
     assert_eq!(hits.load(Ordering::SeqCst), 0, "无可推消息不得触发发送");
 }
 
-/// P7-T8：双通道均未启用（空 vec）→ 200 ok=false 如实说明；全通道失败 → ok=false
+/// P7-T8：未启用任何通道（空 vec）→ 200 ok=false 如实说明；全通道失败 → ok=false
 #[tokio::test]
 async fn push_last_no_channels_or_all_failed_is_honest() {
     let s = tmp_store("push-nochan");
@@ -228,7 +228,7 @@ async fn push_last_no_channels_or_all_failed_is_honest() {
         .await
         .unwrap();
     assert_eq!(b["ok"], json!(false));
-    assert!(b["detail"].as_str().unwrap().contains("均未启用"));
+    assert!(b["detail"].as_str().unwrap().contains("未启用任何 IM 通道"));
 
     // 有通道但全部失败（闭包恒 false）→ ok=false，不装送达
     let s2 = tmp_store("push-allfail");

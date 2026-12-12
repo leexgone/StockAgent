@@ -23,7 +23,11 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry \
     cargo install cargo-chef --locked
 # 登录 CLI 随镜像（D7）：不依赖 workspace 源码，置于源码 COPY 之前——层近乎
 # 永久缓存（crate 自带 Cargo.lock，--locked 可复现）；独立 target 目录。
-# 版本须与 backend 消费的 robit-wechat lib 同步（0.12.0：`-2` 按 errmsg 分族 +
+# 版本须与 backend 消费的 robit-wechat lib 同步（0.13.0：飞书前端到货版——robit-chatbot
+# 加 caps 位 `edits_in_place`（`#[non_exhaustive]` + `Default`）+ `--global-storage` 真正
+# 生效，`login.rs`/`state.rs` 仅文档与 vendored 注记变化，wechat-state.json 格式未动
+# → 卷内 token 仍无需重扫；**飞书不需要登录 CLI**（无扫码、无 state 文件，凭据只在
+# config + env），故本层只装 robit-wechat，别照它加 robit-feishu；0.12.0：`-2` 按 errmsg 分族 +
 # conversation_state() 会话面读口 + state 侧平行 map `context_token_ms`（serde default，
 # 旧卷照常加载、新字段缺失读作 None）⇒ 卷内 token 仍无需重扫；0.11.0：宿主侧日志可见性——
 # 平台 crate 进白名单 + 文件按本地日期真轮转 + -2/-14 出站诊断字段；该版 `login.rs`/`state.rs` 只
@@ -36,7 +40,7 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry \
 # 快照段）——升 robit 时连带改这里（2026-12-03 修 0.8.0↔0.9.0 既有漂移）。
 ENV CARGO_TARGET_DIR=/src/cli-target
 RUN --mount=type=cache,target=/usr/local/cargo/registry \
-    cargo install --locked --root /opt/cli --version 0.12.0 robit-wechat
+    cargo install --locked --root /opt/cli --version 0.13.0 robit-wechat
 # 依赖层：workspace + 六成员 manifest（新增成员须补 COPY 行）→ chef 预编依赖
 ENV CARGO_TARGET_DIR=/src/backend/target
 WORKDIR /src/backend
