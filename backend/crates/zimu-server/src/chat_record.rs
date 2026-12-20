@@ -101,6 +101,7 @@ impl RecorderCore {
             | WebEvent::ConfirmRequest { .. }
             | WebEvent::AsyncToolCompleted { .. }
             | WebEvent::ScheduledTaskFired { .. }
+            | WebEvent::SubagentUpdate { .. }
             | WebEvent::ContextInfo { .. }
             | WebEvent::Error { .. } => {}
             WebEvent::TurnComplete => {
@@ -295,7 +296,15 @@ mod tests {
             tool_call_id: "x".into(),
             name: "n".into(),
             arguments: "{}".into(),
+            origin: None,
         });
+        assert!(c.on_event(&SubagentUpdate {
+            parent_tool_call_id: "x".into(),
+            subagent_id: "child".into(),
+            label: "test".into(),
+            phase: "running".into(),
+            summary: "progress".into(),
+        }).is_empty());
         c.on_event(&AsyncToolCompleted { task_id: "a".into(), tool_call_id: "x".into(), is_error: true });
         c.on_event(&Error { message: "上游 500".into() });
         assert!(c.on_event(&TurnComplete).is_empty());

@@ -137,6 +137,25 @@ log_file = true
 [app.schedule]
 enabled = true
 
+# ── 子智能体（robit 0.17.0 起**缺省即开**，ADR-0034）──
+# 主智能体可把自包含的子任务派给后台运行的子（subagent 派发 / subagent_status 查看 /
+# subagent_wait 等待 / subagent_kill 终止），子跑完以异步通知回灌一份报告。
+# 子木把委派面收窄为**只读**（ADR-0034 D2）：子只拿到行情与组合的查询七件
+# （market_status / get_quote / get_holdings / simulate_trade / get_trades /
+# calc_diagnosis / get_watchlist）——写账本、自选变更、文件与 shell 仍由主智能体
+# 亲自做。裁剪落在注册表层（模型看不见即不会去调），robit 结构性剔除的六族
+# （孙智能体 / 长期记忆 / 会话检索 / 计划任务 / send_file / 生图）在其上再收一刀。
+# **不想用**：enabled = false 重启即全关（四件不注册、会话不挂上下文，Web 与 IM
+# 的模型可见面同时干净）。既有卷的 config 播种永不覆盖——不设本节 = 跟随缺省开启。
+[app.subagent]
+enabled = true
+# 在途子并发上限：**每会话一份配额**（一个群跑满不饿死另一个群），缺省 4，写 0 视为未配置。
+max_parallel = 4
+# 单个子的墙钟超时秒数，缺省 900；**0 = 不限**（注意这个 0 与上面 max_parallel 的 0 语义相反）。
+timeout_secs = 900
+# 诊断开关：把子的完整过程落成 JSONL（缺省关）。排查「子跑偏在哪一步」时才开。
+# dump_transcripts = true
+
 # ── LLM 超时/重试（robit 0.8.0 起真正生效；缺节 = 文档默认，无需配置）──
 # 挂起请求防护三层：传输层 reqwest 固定超时（connect 10s / read 90s / keepalive 30s）、
 # 调用层首包 60s + SSE chunk 90s 空闲守卫（转 LlmError::Timeout，释放卡死循环）——

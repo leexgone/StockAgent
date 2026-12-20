@@ -143,6 +143,15 @@ docker compose pull && docker compose up -d
   ```
 
   **一个大小写陷阱**：官方表情表本身混排——`Typing` / `OnIt` / `THUMBSUP` 是合法值，`TYPING` **不是**；配错的后果是每次回执被 231001 拒掉然后该指示进程内停用（框架 WARN 点名键名一次，不挡启动）。生效值与节流参数同在启动那条 INFO 里（`typing_on` / `typing_emoji` / `typing_hold_secs`）。QQ 端不受影响（`supports_typing = false`，官方 Bot 无对应面）。走查一次即可：飞书发一句会触发多步工具的话，看徽章是否随回合出现、随回复消失，**顺带验掉 S8 主动推送**（点「把最后一条推送给我」，看推送日志那行 `feishu · chat_push · ok=true`——能对话不等于能推送）。**发版前本地真机两项都已过**（ADR-0033 补记四）：徽章按回合点亮/熄灭、主动推送正常；仍未验的是图片入站/出站文件、溢出续卡与错误码族映射。
+- **子智能体（robit 0.17.0 / ADR-0034，`06` P7-T30）**：升级后**零配置即开**——缺省方向在框架侧（`[app.subagent] enabled` 未设 = 开），**既有卷没有该节也照样生效**（播种永不覆盖卷内 config，所以这次不需要手工补节才启用）。生效面：网页与三路 IM 的智能体可把自包含的子任务派给后台的子（并发缺省每会话 4 个、单子墙钟 900s），Web 线程里出现 `[子智能体 a1b2 · 已派发] …` 通知行，报告稍后经异步通知回灌并入档。**子木把委派面收窄为只读**（ADR-0034 D2）：子只持有行情与组合的查询七件，写账本、自选变更、文件与 shell 仍由主智能体亲自做——所以「让子去改账」这条路不存在，不是故障。想整机关闭，编辑 `/data/.robit/config.toml`（卷内那份，非模板）后 `docker compose restart zimu`：
+
+  ```toml
+  [app.subagent]
+  enabled = false        # 重启即全关：subagent* 四件不注册、会话不挂上下文、提示词段不追加
+  ```
+
+  开启与关闭都是**配置面**动作，无需改代码、无需重新扫码。**两条注意**：① 无人值守的计划任务回合自此也具备派子能力，但授权没有扩张——它能派到的子同样只有查询件（ADR-0022「自主回合不扩张授权」由只读裁剪结构性兜住）；② 遇到「派了个什么都改不了的子」时先看这条裁剪，别怀疑上游——robit 注入的 `## Subagents` 提示词段按「子继承父的完整能力面」撰写，与本仓裁剪不同源，已挂 `07` R25 待框架收口。日志走查一条即可：派活后应出现 `[subagent] dispatched id=… child_tools=[…]`，那行的清单就是子真正能用的工具面。
+- 构建门槛变化（**不改部署动作，只影响自编译者**）：robit 自 0.16.0 起全仓 edition 2024 并声明 `rust-version = 1.91`——自己 `cargo build` 的宿主需 rustc ≥ 1.91（CI 走 stable、镜像构建层早已满足）；这是**门槛**不是 API 破坏，公开 API 零改动。另 0.15.0 起提示词按 `AGENTS.md` 优先、旧名 `agent.md` 仍兼容——子木播种文件本批不改名，但**同一目录别放第二份 `AGENTS.md`**，它会压过人格文件（`backend/README.md` 记了这条纪律）。
 - 版本真值：`/api/health` 的 `version` 字段 = 镜像版本（与 git tag 一致）。
 - 回滚：compose `image:` 钉旧版 tag（如 `ghcr.io/leexgone/zimu:v0.1.0`）重新 up。
 
@@ -160,6 +169,8 @@ docker compose pull && docker compose up -d
 | 飞书推送失败（`push_log` 那几行 ok=false） | 按 `detail` **分两族读，处置与微信那一行不同、别照抄**：**`is_rate_limited` 族** = 本地预算排队或平台反刷 ⇒ **等冷却即可**（飞书缺省 250ms 间隔 / 20 条每 30s / 冷却 15s / 排队上限 5000ms，见 §2 播种模板）；**「会话不可写」族**（卡片超 14 天 / 原地编辑触顶 / 机器人不在该群 / 消息体超限）= **等与重发同样无效，但不需要新入站解锁——下一条推送照发**（飞书主动推送无会话新鲜度窗口，与微信「需主人先在微信发一句话」是两个世界，`03` §12 / ADR-0033 D10） |
 | 飞书消息上没出现「正在处理」徽章，或徽章留下来了 | 先确认这不是**故障**：该指示是**表情回复**（`im/v1/messages/{id}/reactions`），不是输入框状态——飞书没有 typing 端点。查启动 INFO 的 `typing_on`（`false` = 卷内 `typing = false` 关掉了）、`typing_emoji`（**大小写陷阱**：`TYPING` 非法 ⇒ 每次被 231001 拒后该指示进程内停用，日志有一条 WARN 点名键名）、`typing_hold_secs`（缺省 600）。仍不亮：确认这是**入站触发的回合**（推送链不产徽章）且该消息未被撤回（已撤回/系统消息不可加表情，231003 族只跳过本次）。**残留一枚**通常是进程被硬 kill / 断电（表情不会自己过期）⇒ 最长 `typing_hold_secs` 后自摘，`docker compose stop`（SIGINT 优雅路径）会清扫；手工摘 = 在那条消息上长按/右键撤掉自己加的表情 |
 | 智能体 `pip install` 报命令不存在 | **设计如此**（`07` B22）：烘焙层 `/opt/agent-env` 不含 pip——装包走 §4 第 2 层的卷上 venv（`/data/.venv-agent`），持久且容器重建不丢 |
+| 智能体派出的子「什么都改不了」/ 报告说没有写权限 | **不是故障**：子木把委派面收窄为只读（ADR-0034 D2），子只有行情与组合的查询七件，写账本 / 自选变更 / 文件 / shell 由主智能体亲自做。核生效面看日志那行 `[subagent] dispatched id=… child_tools=[…]`（列出的就是子真能用的工具）。真要让子能写 = 改 `assembly.rs` 的 `CHILD_TOOLS` 单源，但要连带重议 ADR-0012/0014 在子那一端的成立方式（子看不到对话、拿不到人格） |
+| 想关掉子智能体 | 卷内 `/data/.robit/config.toml` 写 `[app.subagent] enabled = false` → `docker compose restart zimu`（重启即四件不注册、会话不挂上下文、提示词段不追加；配置面动作，无需重扫码）。**别只删接线不改配置**——那会得到「工具在册却每次报 not enabled」的形态 |
 | 容器反复重启 | `docker compose logs`；卷权限（v0.1.2+ root 运行无需处理；v0.1.0/0.1.1 bind 挂载在 UGOS 上不支持，请升 v0.1.2+） |
 | 优雅关闭验证 | `docker compose stop zimu` 日志应见调度器/通道/SSE 关闭序列（STOPSIGNAL SIGINT，30s 宽限） |
 

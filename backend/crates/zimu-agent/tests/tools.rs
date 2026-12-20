@@ -190,6 +190,8 @@ fn test_ctx() -> ToolContext {
         supports_images: false,
         async_runner: AsyncTaskRunner::new(done_tx),
         cancel_token: CancellationToken::new(),
+        turn_token: CancellationToken::new(),
+        subagent: None,
         task_registry: TaskRegistry::new(),
         schedule: None, // 0.7.0 增字段：计划任务仅 IM 通道启用（ADR-0022），测试占位即可
     }
@@ -1453,7 +1455,7 @@ fn seed_from_synthetic_source_copies_aux_files_and_skips_existing() {
 // ============================================================================
 
 /// 空配置装置：无 provider/image/vision → 条件件（generate_image/read_image）
-/// 与记忆四件（file 模式）全缺席，标准面恰 10 件恒在件。
+/// 与记忆四件（file 模式）全缺席，标准面含默认开启的子智能体四件。
 fn empty_config() -> RobitConfig {
     RobitConfig {
         default_model: None,
@@ -1486,7 +1488,7 @@ fn standard_surface_plus_domain_composition_per_adr_0014() {
     let names = registry.tool_names();
     for t in [
         "read", "write", "edit", "ls", "find", "grep", "bash", "load_skill", "search_history",
-        "query_task",
+        "query_task", "subagent", "subagent_status", "subagent_wait", "subagent_kill",
     ] {
         assert!(names.contains(&t), "标准面缺 {t}，实有 {names:?}");
     }
@@ -1494,12 +1496,101 @@ fn standard_surface_plus_domain_composition_per_adr_0014() {
         assert!(names.contains(&t), "领域面缺 {t}，实有 {names:?}");
     }
     assert!(names.contains(&"send_file"), "IM 发文件工具缺位，实有 {names:?}");
-    assert_eq!(names.len(), 27, "空配置下应恰 10 标准 + 16 领域 + send_file，实有 {names:?}");
+    assert_eq!(names.len(), 31, "空配置下应恰 14 标准 + 16 领域 + send_file，实有 {names:?}");
+}
+
+fn fake_model_config(base_url: &str) -> RobitConfig {
+    serde_json::from_value(json!({
+        "default_model": "fake/model",
+        "providers": {"fake": {"name":"fake", "api_key":"test-only",
+            "base_url":base_url, "models":[{"id":"model", "name":"model", "supports_tools":true}]}}
+    })).unwrap()
+}
+
+#[tokio::test]
+async fn subagent_switch_controls_registry_and_session_context() {
+    use zimu_agent::assembly::AgentCore;
+    let dir = temp_working_dir("subagent");
+    for flag in [None, Some(false), Some(true)] {
+        let mut config = fake_model_config("http://127.0.0.1:1/v1");
+        if let Some(enabled) = flag {
+            config.app = Some(robit_ai::AppConfig {
+                subagent: Some(robit_ai::config::SubAgentConfig {
+                    enabled: Some(enabled), max_parallel: Some(2), timeout_secs: Some(30),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            });
+        }
+        let core = AgentCore::assemble(dir.clone(), config, seeded_store(), FakeApi::arc()).unwrap();
+        let enabled = flag.unwrap_or(true);
+        for name in ["subagent", "subagent_status", "subagent_wait", "subagent_kill"] {
+            assert_eq!(core.tools.contains(name), enabled, "{name}: {flag:?}");
+        }
+        let memory = core.memory().unwrap();
+        let session = || core.subagent_context(Arc::new(DummyFrontend), &memory);
+        let sub = session();
+        assert_eq!(sub.is_some(), enabled);
+        if let Some(sc) = sub {
+            assert!(!Arc::ptr_eq(&sc.group, &session().unwrap().group));
+            assert_eq!(sc.group.capacity(), if flag.is_some() { 2 } else { 4 });
+            assert_eq!(sc.timeout.unwrap().as_secs(), if flag.is_some() { 30 } else { 900 });
+            assert!(!sc.dump_transcripts);
+            assert!(core.tools.get("subagent").unwrap().supports_async());
+            let mut ctx = test_ctx();
+            ctx.subagent = Some(sc);
+            let result = core.tools.execute("subagent_status", serde_json::json!({}), &ctx).await;
+            assert!(!result.is_error, "{}", result.content);
+        }
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[tokio::test]
+async fn delegated_run_only_exposes_read_only_tools_and_returns_report() {
+    use axum::{routing::post, Json, Router};
+    use std::time::Duration;
+    use zimu_agent::assembly::AgentCore;
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let config = fake_model_config(&format!("http://{}/v1", listener.local_addr().unwrap()));
+    let (tx, mut requests) = tokio::sync::mpsc::channel(1);
+    let app = Router::new().route("/v1/chat/completions", post(move |Json(body): Json<Value>| async move {
+        tx.send(body).await.unwrap();
+        let chunk = json!({"id":"c1", "object":"chat.completion.chunk", "created":1,
+            "model":"model", "choices":[{"index":0, "delta":{"content":"report-ok"}, "finish_reason":"stop"}]});
+        ([("content-type", "text/event-stream")], format!("data: {chunk}\n\ndata: [DONE]\n\n"))
+    }));
+    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let dir = temp_working_dir("delegation");
+    let core = AgentCore::assemble(dir.clone(), config, seeded_store(), FakeApi::arc()).unwrap();
+    let (done_tx, mut done) = tokio::sync::mpsc::channel(1);
+    let mut ctx = test_ctx();
+    ctx.async_runner = AsyncTaskRunner::new(done_tx);
+    ctx.subagent = core.subagent_context(ctx.frontend.clone(), &core.memory().unwrap());
+    let pending = core.tools.execute("subagent", json!({"task":"inspect holdings"}), &ctx).await;
+    assert!(!pending.is_error, "{}", pending.content);
+    let report = tokio::time::timeout(Duration::from_secs(10), done.recv()).await.unwrap().unwrap();
+    server.abort();
+    assert_eq!(report.tool_call_id, ctx.tool_call_id);
+    assert!(report.result.content.contains("report-ok"), "{}", report.result.content);
+    let request = requests.try_recv().unwrap();
+    let mut names: Vec<_> = request["tools"].as_array().unwrap().iter()
+        .map(|t| t["function"]["name"].as_str().unwrap()).collect();
+    names.sort_unstable();
+    assert_eq!(names, ["calc_diagnosis", "get_holdings", "get_quote", "get_trades",
+        "get_watchlist", "market_status", "simulate_trade"]);
+    // 裁剪只作用于子：主智能体的写工具仍在册（否则「让子去改」变成「谁都不能改」）
+    assert!(core.tools.contains("record_trade") && core.tools.contains("bash"));
+    // ADR-0025 D5 同口径覆盖装饰件追加的那句只读说明——它是模型可见面，
+    // 且由 CHILD_TOOLS 拼出来，将来往名单里加东西时这条会跟着扫。
+    assert_no_service_leak(core.tools.get("subagent").unwrap().description(), "subagent description");
+    std::fs::remove_dir_all(dir).unwrap();
 }
 
 /// ADR-0022：`[app.schedule] enabled=true` 注册计划任务四件，且不受 standard_tools
 /// 白名单排除（系统工具语义，镜像 robit bootstrap 测试）；enabled=false 缺席
-/// （enabled=None 缺席由上方 app:None 的 24 件计数测试承接）。
+/// （enabled=None 缺席由上方 app:None 的计数测试承接）。
 #[test]
 fn schedule_tools_register_when_enabled_per_adr_0022() {
     use robit_ai::{config::ScheduleConfig, AppConfig};

@@ -29,10 +29,16 @@ use robit_agent::storage::{init_db, resolve_db_path};
 use robit_agent::tool::read_image::ReadImageTool;
 use robit_agent::{
     create_tools_from_config_with, resolve_memory_settings, MemorySettings, RetrySettings,
-    SkillRegistry, ToolRegistry,
+    Frontend, SkillRegistry, SubAgentContext, Tool, ToolContext, ToolRegistry, ToolResult,
 };
 use robit_chatbot::tool::SendFileTool;
-use robit_ai::{resolve_vision_model, ContextConfig, LlmClient, RobitConfig};
+use robit_ai::{
+    config::{
+        resolve_subagent_dump, resolve_subagent_enabled, resolve_subagent_max_parallel,
+        resolve_subagent_timeout_secs,
+    },
+    resolve_vision_model, ContextConfig, LlmClient, RobitConfig,
+};
 use zimu_market::MarketApi;
 
 use crate::skills::load_zimu_skills;
@@ -41,12 +47,13 @@ use crate::{AgentDeps, SharedStore};
 
 /// robit 标准面可能注册的工具名（tools_required 校验名单用，warn-only）。
 /// 条件件（generate_image 随 key、read_image 随 vision 配置、schedule_* 随
-/// `[app.schedule]` ADR-0022）缺席时仅 warn 不阻断；
+/// `[app.schedule]` ADR-0022、subagent 系列随 `[app.subagent]`）缺席时仅 warn 不阻断；
 /// 记忆四件不在此列——file 模式维持（ADR-0014），memory_mode="tools" 另案。
-const STANDARD_TOOL_NAMES: [&str; 16] = [
+const STANDARD_TOOL_NAMES: [&str; 20] = [
     "read", "write", "edit", "ls", "find", "grep", "bash", "generate_image", "read_image",
     "load_skill", "search_history", "query_task",
     "schedule_create", "schedule_edit", "schedule_list", "schedule_view",
+    "subagent", "subagent_status", "subagent_wait", "subagent_kill",
 ];
 
 /// 装配产物：三 Arc + 通道无关元数据。日志/展示各宿主自便（server tracing、CLI println）。
@@ -64,6 +71,116 @@ pub struct AgentCore {
     pub tool_names: Vec<String>,
     pub skill_names: Vec<String>,
     pub auto_approve: bool,
+}
+
+/// 子的工具面（ADR-0034 D2）：**只放无副作用的领域查询件**。
+///
+/// 三条理由，缺一条这个名单就不成立：
+/// ① ADR-0012 的记账纪律要「数字来自用户明示 + 先试算复述 + 落账宣读收据」，而子
+///    看不到这段对话也不能问用户（robit `subagent.md` 明写 "the user will not answer
+///    you"）——把 `record_trade` 交给子等于开一条不需要明示就能改账的旁路；
+/// ② 子拿不到子木人格——robit `build_child` 用框架内置人格走 `custom_prompt`，
+///    **有意绕过 `AGENTS.md`**（框架 D5），所以 ADR-0014 那套「禁读凭据 / 不碰程序自身
+///    数据 / 破坏性操作须主人明示」在子那一端一条都不在；
+/// ③ 写类领域件（`calc_advice` / `finalize_advice` 留档、`refresh_quotes` 回写、
+///    自选两件、快照校正两件）都会改库，同理不下放。
+///
+/// `load_skill` 同样不在名单内：技能正文是给「持有写工具的那张工具表」用的（/建议
+/// 要调 `finalize_advice`），交给只有查询件的子只会指挥它去做必然失败的事。
+/// 名单是唯一真值——`scope_delegation` 据此裁剪，工具描述里那句只读口径据此生成。
+const CHILD_TOOLS: &[&str] = &[
+    "market_status", "get_quote", "get_holdings", "simulate_trade", "get_trades",
+    "calc_diagnosis", "get_watchlist",
+];
+
+/// 同名顶替 robit 的 `subagent` 工具，只改一个输入：**子的镜像源**。
+///
+/// 派发生命周期（`SubAgentGroup`、每会话并发令牌、取消句柄、超时、完成回灌、
+/// `SubagentUpdate` 里程碑）全部照框架原样走——自建 `SubAgentContext` 等于复刻
+/// 一套运行时并多出第二条真相，不值当。这里只做两件事：把 `parent_tools` 换成
+/// 只读镜像，以及把「本机的子是只读的」这句事实写进模型可见的工具描述（robit 自己
+/// 的口径：生效值写死常量就是静默谎言，见 RFC §13-15）。
+/// 与上游 `SUBAGENT_EXCLUDED_TOOLS` 是叠加关系：那六族先减，本名单再收一刀。
+struct ReadOnlyDelegation {
+    inner: Arc<dyn Tool>,
+    tools: Arc<ToolRegistry>,
+    description: String,
+}
+
+#[async_trait::async_trait]
+impl Tool for ReadOnlyDelegation {
+    fn name(&self) -> &str {
+        self.inner.name()
+    }
+
+    fn description(&self) -> &str {
+        &self.description
+    }
+
+    fn parameters_schema(&self) -> serde_json::Value {
+        self.inner.parameters_schema()
+    }
+
+    fn requires_confirmation(&self) -> bool {
+        self.inner.requires_confirmation()
+    }
+
+    fn supports_async(&self) -> bool {
+        self.inner.supports_async()
+    }
+
+    async fn execute(
+        &self,
+        args: serde_json::Value,
+        ctx: &ToolContext,
+    ) -> robit_agent::error::Result<ToolResult> {
+        // 句柄缺席 = 上游没启用（或宿主没接线），原样转给内核，由它如实报错。
+        let Some(mut child) = ctx.subagent.clone() else {
+            return self.inner.execute(args, ctx).await;
+        };
+        child.parent_tools = self.tools.clone();
+        // 逐字段复制：`ToolContext` 不是 non_exhaustive，也没有构造器，只能整份重建；
+        // 除 `subagent` 外每一项都原样带过去（尤其 `turn_token`——子要能被 /stop 掐断）。
+        let scoped = ToolContext {
+            working_dir: ctx.working_dir.clone(),
+            memory_dir: ctx.memory_dir.clone(),
+            session_id: ctx.session_id.clone(),
+            tool_call_id: ctx.tool_call_id.clone(),
+            frontend: ctx.frontend.clone(),
+            extensions: ctx.extensions.clone(),
+            supports_images: ctx.supports_images,
+            async_runner: ctx.async_runner.clone(),
+            cancel_token: ctx.cancel_token.clone(),
+            turn_token: ctx.turn_token.clone(),
+            task_registry: ctx.task_registry.clone(),
+            schedule: ctx.schedule.clone(),
+            subagent: Some(child),
+        };
+        self.inner.execute(args, &scoped).await
+    }
+}
+
+/// 把只读裁剪装进共享注册表（装配线末尾一次，Web / 三路 IM / CLI 因此同口径）。
+fn scope_delegation(registry: &mut ToolRegistry) {
+    // `[app.subagent] enabled = false` 时内核根本不注册该工具（robit bootstrap 门控），
+    // 这里拿不到就直接退出——不造「工具在册却每次报 not enabled」那种形态。
+    let Some(inner) = registry.get("subagent") else {
+        return;
+    };
+    // 裁剪落在**注册表层**（robit RFC §5.3）：只扣运行期句柄的话，工具照样出现在
+    // 发给模型的 schema 里，得到的是「看得见、必失败」——白烧 token 还会重试。
+    let excluded: Vec<&str> = registry
+        .tool_names()
+        .into_iter()
+        .filter(|name| !CHILD_TOOLS.contains(name))
+        .collect();
+    let tools = Arc::new(registry.mirror_excluding(&excluded));
+    let description = format!(
+        "{} In this host a delegated child is read-only: its only tools are {}.",
+        inner.description(),
+        CHILD_TOOLS.join(" / ")
+    );
+    registry.register(ReadOnlyDelegation { inner, tools, description });
 }
 
 impl AgentCore {
@@ -166,10 +283,10 @@ impl AgentCore {
         // QQ/微信 bin 同款注册。工具经 ToolContext.extensions 的 chatbot.platform_ext
         // 取平台句柄（ChatbotManager 每会话自动注入，manager.rs:799-808）：
         // QQ 走真实 CDN 上传、微信走 SDK send_media（upload_file 占位返回本地路径）。
-        // **共享注册而非按通道重建**：ToolRegistry = HashMap<String, Box<dyn Tool>>
-        // 不可 Clone，按通道复制需重跑整条装配——不值当；工具自带平台扩展守卫，
+        // **共享注册而非按通道重建**：工具自带平台扩展守卫，
         // Web/CLI 无扩展时调用如实报错「only available on chat platforms」，无副作用。
         registry.register(SendFileTool);
+        scope_delegation(&mut registry);
         let mut tool_names: Vec<String> =
             registry.tool_names().iter().map(|s| s.to_string()).collect();
         tool_names.sort();
@@ -187,6 +304,45 @@ impl AgentCore {
             skill_names,
             auto_approve,
         })
+    }
+
+    /// 子智能体会话上下文（ADR-0034 D1）：`[app.subagent] enabled` 判假时返回 `None`，
+    /// 宿主据此**不调** `with_subagent`（缺省方向 = 开，判定只走框架的
+    /// `resolve_subagent_enabled`，手抄 `unwrap_or(true)` 迟早和上游漂移——同 0.9.0
+    /// `max_steps` 那条「三处读同一节」纪律）。
+    ///
+    /// 每会话一份（因而一份 `SubAgentGroup`、一份并发配额）：Web 桥与 CLI 各在自有
+    /// Agent 构造点调一次；三路 IM 由 `ChatbotManager::spawn_session_agent` 按它自己
+    /// 那份 `load_config` 自动接线，本仓零代码——两侧读的是同一个 config.toml 同一节，
+    /// 所以「一开全开、一关全关」。工具面裁剪不在此处，在 `scope_delegation`
+    /// （共享 registry 单源，四端同口径）。
+    pub fn subagent_context(
+        &self,
+        frontend: Arc<dyn Frontend>,
+        memory: &MemorySettings,
+    ) -> Option<SubAgentContext> {
+        let cfg = &self.config;
+        if !resolve_subagent_enabled(cfg) {
+            return None;
+        }
+        Some(
+            SubAgentContext::new(
+                self.client.clone(),
+                self.tools.clone(),
+                self.skills.clone(),
+                frontend,
+                self.working_dir.clone(),
+                memory.dir.clone(),
+                self.context_config(),
+                self.context_window(),
+                // 框架 §7：子的确认姿态继承父，不另设旋钮（子木 auto_approve=true ⇒ 子
+                // 的写操作同样自动执行——正是 D2 只读裁剪要挡住的那一步）。
+                self.auto_approve,
+                resolve_subagent_max_parallel(cfg),
+                resolve_subagent_timeout_secs(cfg),
+            )
+            .with_dump_transcripts(resolve_subagent_dump(cfg)),
+        )
     }
 
     /// 每个 Agent 实例各取一份记忆设置（会建目录，fallible——调用时机由宿主决定）。

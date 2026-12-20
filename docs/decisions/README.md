@@ -73,3 +73,4 @@ B …
 | [0031](./0031-web-turn-cancellation.md) | Web 回合取消接 `TurnCancel`：假「取消」按钮改真停，两层停 + 202/409/503 分档（C19 关闭） | 接受 |
 | [0032](./0032-consume-wechat-typing.md) | 消费微信 typing：robit 0.10.0 升版与 `BoundOnly` 逐方法转发同批（R13⑦ 收口，R19 登记） | 接受 |
 | [0033](./0033-feishu-channel.md) | 飞书通道接入：robit 0.13.0 消费与主通道定向（R23 对账，C25 前置；只接线不定向 + `BoundOnly` 两条缺失转发同批补） | 接受（入站 + S8 主动推送真机通过，补记四；补记三 = 0.14.0 收口 R24） |
+| [0034](./0034-consume-subagents.md) | 消费子智能体：robit 0.17.0 缺省开启、`[app.subagent]` 一键关，委派面在注册表层收窄为只读七件（R25 登记） | 接受 |

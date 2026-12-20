@@ -243,6 +243,7 @@ pub fn spawn_agent(
 
     let mut web = WebBridge::new(256, 16);
     let frontend = web.frontend();
+    let subagent = core.subagent_context(frontend.clone(), &memory);
     let message_rx = web.take_message_rx();
 
     // recorder（T3）：订阅同一 broadcast 落档案。订阅发生在 Agent 启动前，
@@ -306,6 +307,11 @@ pub fn spawn_agent(
         )
         .with_retry_settings(retry)
         .with_max_steps(max_steps)
+    };
+
+    let agent = match subagent {
+        Some(ctx) => agent.with_subagent(ctx),
+        None => agent,
     };
 
     // 回合取消句柄（ADR-0031 / `07` C19）：**必须在 `agent.run()` 被 move 进任务之前取走**。

@@ -450,8 +450,29 @@ COALESCE 语义——`None` 字段保持原值（数据层配置的 ETF `limit_p
 
 ## 运行 zimu-agent-cli（调试 REPL）
 
-robit 全家消费 crates.io 正式版 `0.14.0`（2026-12-12 发版）。近三版各是什么、子木跟着改了
-什么**不在这里抄**：0.12.0 = 第十轮回路 R22 闭环（即下面那段）、0.13.0 = 飞书前端到货
+robit 七个 crate 统一消费 crates.io 正式版 `0.17.0`（2026-12-20）。本版到货**子智能体**
+（robit `docs/robit-rfc-subagent.md`，子木消费拍板 ADR-0034）：**缺省开启**，开关单点
+`[app.subagent] enabled`——三路 IM 由 `ChatbotManager` 读自己那份 config 自动接线（本仓零代码），
+Web 桥与 CLI 经 `AgentCore::subagent_context()` 显式接线（判定只走
+`robit_ai::config::resolve_subagent_enabled`，缺省方向归框架、不手抄 `unwrap_or`，同 0.9.0
+`max_steps` 那条三处同源纪律）。**子木把委派面收窄为只读**：`assembly.rs` 的
+`ReadOnlyDelegation` 同名顶替 `subagent` 工具，子的镜像源换成 `CHILD_TOOLS` 那七件查询工具
+（`market_status` / `get_quote` / `get_holdings` / `simulate_trade` / `get_trades` /
+`calc_diagnosis` / `get_watchlist`），写账本五件、自选两件、文件四件与 bash **一律不下放**
+（ADR-0012 的「数字须用户明示」与 ADR-0014 的人格纪律在子那一端拿不到——子看不到这段对话、
+不能问用户、robit `build_child` 用框架内置人格**绕过 `AGENTS.md`**）。裁剪刻意落在**注册表层**
+（robit RFC §5.3：只扣运行期句柄 = 模型「看得见、必失败」）；派发的 group / 并发令牌 / 取消 /
+超时 / 完成回灌仍归框架，Web 与三路 IM 因共用同一 `Arc<ToolRegistry>` 而口径天然一致。
+事件面：`AgentEvent::SubagentUpdate` / `WebEvent::SubagentUpdate` 两处穷举补臂，Web 档案
+**不入库**（ADR-0011 通知帧不落档），前端只渲染一行通知（ADR-0034 D3 / `02` 展示口径段）。
+已知缺口登记 `07` R25：robit 注入的 `## Subagents` 提示词段按「子继承父的完整能力面」撰写，
+与本仓只读裁剪不同源，框架暂无宿主覆写钩子——本批不 fork 该文案。
+构建门槛两条：0.16.0 起 robit 全仓 edition 2024 + `rust-version = 1.91`（**门槛**不是 API 破坏，
+CI 走 stable）；0.15.0 起提示词查找 `AGENTS.md` 优先、旧名 `agent.md` 仍兼容——本仓播种文件
+**不改名**，但**同一目录不得出现第二份 `AGENTS.md`**，它会压过 `backend/.robit/prompts/agent.md`
+那份人格（`persona_asset` 锁的是几何关系，管不住这个优先级）。
+
+历史适配：0.12.0 = 第十轮回路 R22 闭环（即下面那段）、0.13.0 = 飞书前端到货
 （`07` R23 / ADR-0033 / `06` P7-T29）、0.14.0 = 飞书回合回执表情（`07` R24 / ADR-0033
 补记三——本仓**零接线代码**即生效，编译连带只有 `FeishuConfig` 测试夹具补三字段，另加
 一枚 caps 钉子与启动 INFO 的 `typing_*` 三字段；`Cargo.lock` 零依赖漂移、
@@ -754,7 +775,7 @@ fixtures，两边实现永不互相「对拍」，只对黄金向量。
 ## 目录
 
 ```text
-Cargo.toml                  workspace（robit crates 消费 crates.io 正式版，当前 0.14.0 七件含 robit-feishu；其余依赖版本与 robit workspace 对齐）
+Cargo.toml                  workspace（robit crates 消费 crates.io 正式版，当前 0.17.0 七件含 robit-feishu；其余依赖版本与 robit workspace 对齐）
 crates/zimu-server/         主服务：health + 静态托管 + Agent SSE 会话 + 持仓录入/直接维护 API + 行情 API + 预警/快照/留痕 API + 建议留档 API + 自选 API + OpenAPI 契约（Ctrl+C 优雅关闭）
                             ├─ lib.rs            /api/* 业务路由装配（api_router + /api/openapi.json，集成测试同一入口）
                             ├─ main.rs           启动接线（store/market 先于 Agent 装配——工具与 HTTP 同句柄；调度器 spawn + 复盘回调接 WebBridge，P4-T7；robit 配置缺失时优雅降级；bin 侧契约键集单测）

@@ -13,6 +13,7 @@ import {
   type ContextMode,
   type ContextReport,
 } from "../lib/context";
+import { subagentNoticeText } from "../lib/subagent";
 import { cancelFetchFailure, cancelNotice, turnInFlight } from "../lib/chatTurn";
 
 /**
@@ -36,6 +37,19 @@ type SseEvent =
   | { type: "tool_result"; tool_call_id: string; is_error: boolean; content: string }
   | { type: "skill_triggered"; name: string; description: string }
   | { type: "async_tool_completed"; task_id: string; tool_call_id: string; is_error: boolean }
+  /**
+   * 子智能体进展里程碑（ADR-0034，robit 0.17.0 additive 帧）：`phase` 是框架渲染好的
+   * 中文标签，`summary` 是已截断的一行文本。只作在线展示——后端不入会话档案
+   * （chat_record 的 WebEvent::SubagentUpdate 归不入库组），刷新后不回看。
+   */
+  | {
+      type: "subagent_update";
+      parent_tool_call_id: string;
+      subagent_id: string;
+      label: string;
+      phase: string;
+      summary: string;
+    }
   /**
    * `/context` 自省报告（ADR-0030，robit 0.9.0 additive 帧）：Agent 拦下命令、
    * 不触达模型、本地读快照回一帧。`report` 是框架 ContextReport 的原样 JSON，
@@ -879,6 +893,17 @@ function handleEvent(
       setEntries((prev) => [
         ...closeThinking(prev),
         { kind: "context", report: ev.report ?? {}, mode: parseContextMode(ev.mode) },
+      ]);
+      break;
+    case "subagent_update":
+      // 子智能体进展（ADR-0034）：只作在线通知——不入会话档案，刷新后不回看。
+      setEntries((prev) => [
+        ...prev,
+        {
+          kind: "notice",
+          level: ev.phase === "failed" || ev.phase === "timeout" ? "error" : "info",
+          text: subagentNoticeText(ev),
+        },
       ]);
       break;
     case "async_tool_completed":

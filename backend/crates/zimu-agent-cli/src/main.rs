@@ -29,7 +29,7 @@ use std::sync::{Arc, Mutex};
 
 use anyhow::Context;
 use async_trait::async_trait;
-use robit_agent::{Agent, AgentEvent, Frontend, FrontendMessage, ToolCallInfo};
+use robit_agent::{Agent, AgentEvent, Frontend, FrontendMessage, SubAgentPhase, ToolCallInfo};
 use robit_ai::{build_log_filter, install_panic_hook, load_config, log_file_layer};
 use serde_json::Value;
 use tracing_subscriber::layer::SubscriberExt;
@@ -124,6 +124,7 @@ fn main() -> anyhow::Result<()> {
 
     // Agent::new 的借用参数在 move core 字段前逐个取好（借用/部分移动互斥）
     let memory = core.memory()?;
+    let subagent = core.subagent_context(frontend.clone(), &memory);
     let context_config = core.context_config();
     let context_window = core.context_window();
     let retry = core.retry_settings(); // 0.8.0：[app.retry] LLM 超时/重试策略
@@ -143,6 +144,10 @@ fn main() -> anyhow::Result<()> {
     )
     .with_retry_settings(retry)
     .with_max_steps(max_steps);
+    let agent = match subagent {
+        Some(ctx) => agent.with_subagent(ctx),
+        None => agent,
+    };
 
     let rt = tokio::runtime::Runtime::new()?;
     rt.block_on(async {
@@ -306,6 +311,22 @@ fn render_event(event: &AgentEvent, in_thinking: &mut bool) {
         // 正常不会出现；如实打印触发提示（robit example 同款）。
         AgentEvent::ScheduledTaskFired { task_id, title } => {
             println!("\n[计划任务触发] {title} (id={task_id})");
+        }
+        // 0.17.0 新变体（穷举 match 补臂先例）：子的里程碑（ADR-0034 D3）。调试 REPL
+        // 的用途之一就是看内部事实，故暗体单独一行如实显示——但**绝不拼进正文**：那是
+        // 子的话，不是主回合的回答（框架 C1 用 `parent_tool_call_id` 归属键守的就是这条，
+        // 网页侧同口径——只作通知行、不入会话档案）。终态行之外还有 started/activity，
+        // 派完就能看到子在做什么，不必等报告。
+        AgentEvent::SubagentUpdate { subagent_id, phase, summary, .. } => {
+            let phase = match phase {
+                SubAgentPhase::Started => "已派发",
+                SubAgentPhase::Activity => "进展",
+                SubAgentPhase::Completed => "完成",
+                SubAgentPhase::Failed => "失败",
+                SubAgentPhase::Cancelled => "已终止",
+                SubAgentPhase::Timeout => "超时",
+            };
+            println!("\n\x1b[2m⑂ 子智能体 {subagent_id} · {phase}：{summary}\x1b[0m");
         }
         // 0.9.0 新变体（同批补臂先例）：`/context` 只读自省报告。调试 REPL 的用途
         // 之一就是看内部事实，故直接原样打印 robit 侧渲染结果（子木不重排版面、

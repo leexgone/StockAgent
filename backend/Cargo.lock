@@ -2470,9 +2470,9 @@ dependencies = [
 
 [[package]]
 name = "robit-agent"
-version = "0.14.0"
+version = "0.17.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "f87a543635e79f4a7756921886938d4b1f7935e203b7a9a08e8660de7f8ab207"
+checksum = "a6a38d75d28f6ebd801cffc9f6905779e977fbc85e0bcf6b6152c7324c4b452e"
 dependencies = [
  "anyhow",
  "async-openai",
@@ -2504,9 +2504,9 @@ dependencies = [
 
 [[package]]
 name = "robit-ai"
-version = "0.14.0"
+version = "0.17.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "81414769f3311b42d86e55bcfce216b31e765a5c6166568a0c2c8aca43d7f0ce"
+checksum = "b7a9b51adff78d800d1c07cd765122b39f644a771820de301d1aecc7e6b5f3c5"
 dependencies = [
  "async-openai",
  "bytes",
@@ -2526,9 +2526,9 @@ dependencies = [
 
 [[package]]
 name = "robit-chatbot"
-version = "0.14.0"
+version = "0.17.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "49c82fec9441067ad43fa750a9ac6c6c0e5906cfe54f7c908db16cb39b7b8915"
+checksum = "b9b698ad16dd3c2e74e1fca9374eb34bc1a2082e7336334d6c4f0352f069fb6d"
 dependencies = [
  "async-trait",
  "chrono",
@@ -2547,9 +2547,9 @@ dependencies = [
 
 [[package]]
 name = "robit-feishu"
-version = "0.14.0"
+version = "0.17.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "15af2a8ae1d2fc07239e0567c31bb1a76b498e89064bceec4ca4c468b0748896"
+checksum = "5d0ec8b6e036619637cf82d5b2df6c65601ec24b6aa0b8b8a0bf60458139f520"
 dependencies = [
  "async-trait",
  "base64 0.23.1",
@@ -2575,9 +2575,9 @@ dependencies = [
 
 [[package]]
 name = "robit-qq"
-version = "0.14.0"
+version = "0.17.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d84f3711463cc2d31a7e099f474f92e685140e6cc6ffe62a976d5de171678a07"
+checksum = "fc8c99876d70a6473ac521e14dd76218f19afeb4b1e5dbbe0a78e688f6a08960"
 dependencies = [
  "async-trait",
  "base64 0.23.1",
@@ -2599,9 +2599,9 @@ dependencies = [
 
 [[package]]
 name = "robit-web"
-version = "0.14.0"
+version = "0.17.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a72553302c2253ab4fed6eccc5c37692deff5a3c3a7d1df08f3ffa05c2a059ba"
+checksum = "45c28f628aae65a3ee6cbc38640b42592432d3f2646930356eed4311e0991bb7"
 dependencies = [
  "async-trait",
  "robit-agent",
@@ -2613,9 +2613,9 @@ dependencies = [
 
 [[package]]
 name = "robit-wechat"
-version = "0.14.0"
+version = "0.17.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ad369d6ed17c40d90f4c280862ecd848745d0c7aa267539ec2df2b7b475b1ef3"
+checksum = "eab3cb77b3c1a5ce56b28eddcf89f6e1b5d559abf373ba17b6aa4102fcf1dbe0"
 dependencies = [
  "aes",
  "async-trait",
@@ -4097,6 +4097,7 @@ version = "0.2.0"
 dependencies = [
  "anyhow",
  "async-trait",
+ "axum",
  "chrono",
  "robit-agent",
  "robit-ai",

@@ -7,6 +7,34 @@ version = "0.2.0"
 edition = "2021"
 
 # 共同演进（P2-T5 回路，见 docs/06-roadmap.md）：robit 全家消费 crates.io 正式版。
+# 0.17.0（2026-12-20）= 子智能体到货（robit 侧需求件 `docs/robit-rfc-subagent.md`；
+# 子木消费拍板 ADR-0034）：**缺省即开**（robit D4 取真，方向与 `[app.schedule]` 的缺省假
+# 相反）——三路 IM 由 ChatbotManager 自持配置自动挂上下文，Web 桥与 CLI 经
+# `AgentCore::subagent_context()` 显式接线，三处读同一节 `[app.subagent]`
+# （同 0.9.0 max_steps 那条「不同源即畸形」的纪律）。**子木适配面三处**：
+# ① `ToolContext` 两个新 pub 字段（`turn_token` / `subagent: None`）——测试配置结构体
+# 补字段那条典型形状，`turn_token` 是回合级取消、`cancel_token` 是单次调用级（别混）；
+# ② **委派面收窄为只读**（ADR-0034 D2）：装配线用同名装饰件 `ReadOnlyDelegation`
+# 顶替 `subagent` 工具，子的镜像源换成七件查询工具（market_status / get_quote /
+# get_holdings / simulate_trade / get_trades / calc_diagnosis / get_watchlist）——
+# 写账本、自选变更、文件与 shell **一律不下放**（子拿不到子木人格与主会话的确认记录，
+# ADR-0012 的「数字来自用户明示」在子那一端无从成立）。裁剪刻意落在**注册表层**
+# （robit RFC §5.3：只扣运行期句柄 = 模型「看得见、必失败」），派发的 group/并发令牌/
+# 取消/完成回灌仍归框架，Web 与 IM 因共用同一 registry 而口径一致；
+# ③ 事件面两处穷举补臂（`AgentEvent::SubagentUpdate` / `WebEvent::SubagentUpdate`，
+# 0.1.28 先例）：Web 档案**不入库**（ADR-0011「通知帧不落档」——子的里程碑是过程不是
+# 产出，报告经异步回灌进 history），前端只作在线通知渲染（`src/lib/subagent.ts` 相位
+# 翻译，未知值原样透传不猜中文）。
+# 连带：0.16.0 起 robit 全仓 edition 2024 + `[workspace.package] rust-version = 1.91`
+# ——**改的是构建门槛而非 API**（本地 rustc 1.100 满足，CI 走 stable，公开 API 零破坏）；
+# 0.15.0 起提示词查找 `AGENTS.md` 优先、旧名 `agent.md` 仍兼容（子木播种文件本批**不改名**，
+# 但同目录若新增 AGENTS.md 会压过它——`backend/README.md` 记了这条运维纪律）；
+# `Cargo.lock` 零增删包（七对纯 version + checksum），rusqlite 仍 0.43 ⇒ **卷内
+# `wechat-state.json` 无需重扫**；`server.Dockerfile` 登录 CLI 随 lib 同步 0.17.0。
+# 两条已知缺口如实记：robit 注入的 `## Subagents` 提示词段按「子持有父的完整能力面」撰写，
+# 与本仓的只读裁剪**不同源**（框架无宿主覆写钩子，登记 `07` R25）；Web 的确认槽位上游
+# 已改并发 map，本仓前端仍是单格 `pending`（`auto_approve = true` 下不会触发，重开确认
+# 前须先补——与 `07` C13 同族）。
 # 0.14.0（2026-12-12）= 飞书回合回执表情到货（`07` R24 框架侧收口，ADR-0033 补记三）：
 # 本仓**零改动即亮灯**——唯一宿主可见变化是 `PlatformCaps::feishu().supports_typing`
 # false → true（robit CHANGELOG 按 C13 记为行为变更）。飞书开放平台**没有** typing 端点
@@ -217,21 +245,21 @@ edition = "2021"
 # 升级版本前先想 robit 那边的节奏，约定见 CLAUDE.md；开发期可临时改回
 # git = "https://github.com/leexgone/robit", tag/rev = … 消费未发布改动。
 [workspace.dependencies]
-robit-ai = "0.14.0"
-robit-agent = "0.14.0"
-robit-web = "0.14.0"
+robit-ai = "0.17.0"
+robit-agent = "0.17.0"
+robit-web = "0.17.0"
 # PR3/T5 QQ 通道（ADR-0011）：robit-chatbot 平台无关基座（ChatbotManager/PlatformAdapter）
 # + robit-qq 平台 adapter（lib 面消费，二进制不复用）。
 # rusqlite 0.43 对齐由 robit-agent 传递依赖保证（libsqlite3-sys links 单例）。
-robit-chatbot = "0.14.0"
-robit-qq = "0.14.0"
+robit-chatbot = "0.17.0"
+robit-qq = "0.17.0"
 # P6-T2 微信通道（ADR-0017）：robit-wechat iLink Bot adapter（lib 面消费，
 # 登录走部署侧 CLI `robit-wechat login`，bin 不复用）。
-robit-wechat = "0.14.0"
+robit-wechat = "0.17.0"
 # P7-T29 飞书通道（ADR-0033）：robit-feishu 长连接 adapter（lib 面消费，bin 不复用）。
 # 与 QQ/微信不同——**无扫码登录、无 state 文件**，凭据只有 `[channels.feishu_bot]`
 # app_id/app_secret（租户 token 由框架缓存自刷新），故镜像内不需要它的 CLI。
-robit-feishu = "0.14.0"
+robit-feishu = "0.17.0"
 # [zimu.channels] 通道开关解析（拍板⑥）：robit 类型化 Config 不认识子木自有节、
 # 会静默忽略——子木侧对同一份 config.toml 做 raw 解析，两处读同一文件互不冲突。
 toml = "1.2"

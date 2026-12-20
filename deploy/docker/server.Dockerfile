@@ -43,7 +43,7 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry \
 # 快照段）——升 robit 时连带改这里（2026-12-03 修 0.8.0↔0.9.0 既有漂移）。
 ENV CARGO_TARGET_DIR=/src/cli-target
 RUN --mount=type=cache,target=/usr/local/cargo/registry \
-    cargo install --locked --root /opt/cli --version 0.14.0 robit-wechat
+    cargo install --locked --root /opt/cli --version 0.17.0 robit-wechat
 # 依赖层：workspace + 六成员 manifest（新增成员须补 COPY 行）→ chef 预编依赖
 ENV CARGO_TARGET_DIR=/src/backend/target
 WORKDIR /src/backend

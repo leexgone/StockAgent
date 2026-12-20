@@ -413,6 +413,8 @@ fn sched_ctx() -> ToolContext {
         supports_images: false,
         async_runner: AsyncTaskRunner::new(done_tx),
         cancel_token: CancellationToken::new(),
+        turn_token: CancellationToken::new(),
+        subagent: None,
         task_registry: TaskRegistry::new(),
         schedule: None,
     }
