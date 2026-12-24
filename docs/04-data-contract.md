@@ -318,6 +318,15 @@ HTTP 调用。要点：
 - **消费**：运行时 `GET /api/openapi.json`（与仓库文件同内容，契约测试断言
   相等）；前端 `npm run gen:api`（openapi-typescript）生成
   `src/api/schema.d.ts`——P5-T1 的 API client 直接消费该类型面，不再手写。
+  - **样例再生成的操作纪律（P7-T31 踩到）**：`ZIMU_REGEN_API_SAMPLES=1` 会把
+    全部样例里的日期戳一起刷成当天（现提交态固定在 2026-11-17 生成日）——**只提交
+    与本次契约变更相关的样例**，其余 `git checkout -- fixtures/api/<其余>` 还原，
+    否则一笔功能改动会污染 22 份样例的 diff。手工改样例同理：键序按 serde 输出的
+    字典序（`fee_commission` → `fee_source` → `fee_stamp`）。
+  - 费用面（ADR-0035 / `03` §3.1）：`TradeRequest.fees`（整包三项 + `source`，
+    可选）→ `FeeBreakdown.rule` / `.source`（计算时属性，只回显）→ `TradeRow.fee_source`
+    （落库列；历史行 NULL 读回落 `model_estimate`，零回填）。前端抽屉的即时试算与
+    后端同源走 `src/domain/fees.ts`，**不自行拼费用**。
 - **bin 侧端点**（health / chat，依赖 robit 装配与静态目录状态）：契约在
   `openapi.rs` 以 doc-stub 声明，请求/响应类型（`Health`/`ChatUploadForm`/
   `ConfirmRequest`）定义在 lib 供 bin 消费；bin 单测断言 `Health` 序列化

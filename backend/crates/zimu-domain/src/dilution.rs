@@ -3,7 +3,7 @@
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 
-use crate::fees::{fee, FeeInput};
+use crate::fees::{fee, FeeInput, FeeProfile, FeesOverride};
 use crate::{Kind, Side, THRESHOLD_EPS};
 
 /// 单票占组合上限 %（03 §6 第一条；试算超限判定用它）
@@ -23,6 +23,12 @@ pub struct ApplyTradeInput {
     pub cash: f64,
     /// 其他持仓当前市值合计（原型取快照，不随本笔价格变化）
     pub others_mv: f64,
+    /// 费率档（缺省 = `FeeProfile::builtin(kind)`，03 §3）
+    #[serde(default)]
+    pub profile: Option<FeeProfile>,
+    /// 券商实收整包覆盖（给出即不计算，03 §3.1）
+    #[serde(default)]
+    pub fees: Option<FeesOverride>,
 }
 
 #[derive(Debug, Serialize, ToSchema)]
@@ -47,12 +53,18 @@ pub struct TradeOutcome {
 }
 
 /// 试算一笔交易（原型 `holdings.html:352`）。买入费用计入摊薄成本；卖出不改成本。
+///
+/// 费用单点跟随（03 §3.1 第 5 条）：本函数只调一次 [`fee`]，其 `total` 是唯一费用值 `f`——
+/// 摊薄成本、现金、已实现盈亏、`ta_after` / `weight_after` 全部从它派生，
+/// 因此「覆盖已生效但成本没跟着改」在结构上不可能发生，不需要第二处重算代码。
 pub fn apply_trade(inp: &ApplyTradeInput) -> TradeOutcome {
     let breakdown = fee(FeeInput {
         kind: inp.kind,
         side: inp.side,
         qty: inp.qty,
         price: inp.price,
+        profile: inp.profile,
+        fees: inp.fees,
     });
     let amount = breakdown.amount;
     let f = breakdown.total;
@@ -120,6 +132,8 @@ mod tests {
             cost: 20.0,
             cash: 6.275,
             others_mv: 0.0,
+            profile: None,
+            fees: None,
         });
         assert_eq!(out.after_cost, Some(20.0));
         assert!((out.realized.unwrap() - 493.725).abs() < 1e-9);

@@ -875,10 +875,40 @@ export interface components {
             amount: number;
             /** Format: double */
             commission: number;
+            /** @description 本次三分项是缺省表 / 配置档 / 外部覆盖算出来的（只回显，不落库） */
+            rule: components["schemas"]["FeeRule"];
+            /** @description 数字来源（落库 `trades.fee_source`） */
+            source: components["schemas"]["FeeSource"];
             /** Format: double */
             stamp_tax: number;
             /** Format: double */
             total: number;
+            /** Format: double */
+            transfer_fee: number;
+        };
+        /**
+         * @description 计算规则：**这个数是怎么来的**（计算时属性，只回显不落库，03 §3.1）
+         * @enum {string}
+         */
+        FeeRule: "default" | "profile" | "override";
+        /**
+         * @description 费用来源：这组数字**是谁给的**（落库 `trades.fee_source`，审计面，03 §3.1）
+         * @enum {string}
+         */
+        FeeSource: "model_estimate" | "broker_statement" | "user_input";
+        /**
+         * @description 券商实收整包覆盖（03 §3.1 第 1 条）。
+         *
+         *     **三项 + 来源全部必填**：serde 层即强制整包，不给部分覆盖的入口——否则「佣金是券商的、
+         *     印花税是估的」会让单一 `source` 失真（交割单本来就三项齐全）。`0` 是合法值，
+         *     与「未给覆盖」严格区分（`Option<FeesOverride>` 的 None）。
+         */
+        FeesOverride: {
+            /** Format: double */
+            commission: number;
+            source: components["schemas"]["FeeSource"];
+            /** Format: double */
+            stamp_tax: number;
             /** Format: double */
             transfer_fee: number;
         };
@@ -1331,6 +1361,7 @@ export interface components {
         };
         TradeRequest: {
             code: string;
+            fees?: components["schemas"]["FeesOverride"] | null;
             meta?: components["schemas"]["NewHoldingMeta"] | null;
             note?: string;
             /** Format: double */
@@ -1349,6 +1380,8 @@ export interface components {
             fee: number;
             /** Format: double */
             fee_commission: number;
+            /** @description 费用数字来源（03 §3.1）。历史行 NULL → `model_estimate`（v7 零回填） */
+            fee_source: components["schemas"]["FeeSource"];
             /** Format: double */
             fee_stamp: number;
             /** Format: double */
@@ -2055,7 +2088,7 @@ export interface operations {
                     "application/json": components["schemas"]["RecordReceipt"];
                 };
             };
-            /** @description 输入问题：数量非整手/超可卖、价格非正、市场码非法 */
+            /** @description 输入问题：数量非整手/超可卖、价格非正、市场码非法；费用覆盖为负或来源非实收（03 §3.1） */
             400: {
                 headers: {
                     [name: string]: unknown;
@@ -2073,7 +2106,7 @@ export interface operations {
                     "application/json": components["schemas"]["ApiError"];
                 };
             };
-            /** @description 业务规则拦截：涨跌停越界（out_of_limit_range，带 limit_down/limit_up/decimals）、现金不足（insufficient_cash，带 cash_after）、新建持仓缺 meta（need_meta） */
+            /** @description 业务规则拦截：涨跌停越界（out_of_limit_range，带 limit_down/limit_up/decimals）、现金不足（insufficient_cash，带 cash_after）、新建持仓缺 meta（need_meta）。另注：**`fees` 缺项（非整包）也落 422**——整包要求定义在 `FeesOverride` 结构上（03 §3.1 第 1 条），由请求体反序列化拒绝，响应体是 axum 纯文本而非本 ApiError 形状；前端抽屉在三项不齐时置灰提交按钮，不发半包 */
             422: {
                 headers: {
                     [name: string]: unknown;

@@ -115,6 +115,31 @@ fn record_err(e: RecordError) -> ToolResult {
     ToolResult::error(content)
 }
 
+/// 单笔费用覆盖入参形状（03 §3.1）。`simulate_trade` 与 `record_trade` **必须同形**
+/// （二者共用同一个 `TradeRequest` 反序列化路径）——抽成单函数，让「一处改、两处跟」
+/// 由结构保证，不再靠注释约束。
+fn fees_arg_schema() -> Value {
+    json!({
+        "type": "object",
+        "description": concat!(
+            "券商实收费用（可选，整包覆盖）：只在用户明示交割单/对账单读数时给；",
+            "三项与来源必须齐全，不给则按品种缺省估算（不做部分覆盖）。",
+            "免佣填 0——0 与不给是两回事。"
+        ),
+        "properties": {
+            "commission": { "type": "number", "description": "佣金（元，≥0，免佣填 0）" },
+            "stamp_tax": { "type": "number", "description": "印花税（元，≥0）" },
+            "transfer_fee": { "type": "number", "description": "过户费（元，≥0）" },
+            "source": {
+                "type": "string",
+                "enum": ["broker_statement", "user_input"],
+                "description": "broker_statement = 券商交割单/对账单读数；user_input = 主人口述"
+            }
+        },
+        "required": ["commission", "stamp_tax", "transfer_fee", "source"]
+    })
+}
+
 #[async_trait]
 impl Tool for SimulateTradeTool {
     fn name(&self) -> &str {
@@ -126,8 +151,9 @@ impl Tool for SimulateTradeTool {
         concat!(
             "试算一笔成交（只读预览，不落库——确认要点无误后调 record_trade 落账）：",
             "整手与可卖数量校验、涨跌停区间校验（有昨收才拦）、",
-            "费用三分项（佣金/印花税/过户费，A 股口径）、摊薄成本或已实现盈亏与现金变化、非拦截性警告（如单票占比偏高）。",
+            "费用三分项（按品种缺省估算：佣金/印花税/过户费）、摊薄成本或已实现盈亏与现金变化、非拦截性警告（如单票占比偏高）。",
             "参数：code、side（buy/sell）、qty 股数、price 成交价、note 可选；",
+            "用户给出券商实收时整包传 fees（三项+来源），此时费用不再估算、摊薄成本与现金随之改；",
             "标的未持有且要买入时必须给 meta {name, mkt: SH|SZ|BJ, kind: stock|etf|cb, sector, prev?, limit_pct?}。",
         )
     }
@@ -153,7 +179,8 @@ impl Tool for SimulateTradeTool {
                         "limit_pct": { "type": ["integer", "null"] }
                     },
                     "required": ["name", "mkt", "kind"]
-                }
+                },
+                "fees": fees_arg_schema()
             },
             "required": ["code", "side", "qty", "price"]
         })
@@ -184,6 +211,8 @@ impl Tool for SimulateTradeTool {
             "preview": preview,
             "note": concat!(
                 "试算预览，未落库。费用/摊薄/整手/涨跌停数字与正式落账同一套校验，可直接引用；",
+                "费用块带 rule（default=按品种缺省估算 / profile=命中费率配置 / override=外部整包覆盖）",
+                "与 source（数字来源）；override 时向用户说明费用是按券商读数记账、不是系统估算。",
                 "向用户复述要点、确认后调 record_trade 落账",
             ),
         }))))
@@ -216,9 +245,11 @@ impl Tool for RecordTradeTool {
             "全量校验后落账并返回收据）。本工具是记账不是执行——系统不连接任何交易系统。",
             "写账本三纪律：① 数量价格必须来自用户明示，缺任何一项先问，禁止用行情价、记忆或猜测补数；",
             "② 先调 simulate_trade 试算并向用户复述要点，再调本工具落账，落账后把收据完整宣读",
-            "（时间/标的/方向/数量/价格/费用三分项/变动后现金与持仓）；",
+            "（时间/标的/方向/数量/价格/费用三分项及其来源/变动后现金与持仓）；",
             "③ 账本只增不改——录错先 get_trades 定位原笔，向用户说明后反向一笔冲正（note 注明「冲正 #原id」），",
             "绝不承诺删除重记。",
+            "费用纪律（与①同源）：缺省按品种估算，只有用户明示交割单/对账单读数时才整包传 fees（三项+来源），",
+            "禁止从成交价自行反推、按比例凑数或用记忆填费用；传一半会被拒。",
             "参数：code、side（buy/sell）、qty 股数、price 成交价、note 可选；",
             "标的未持有且要买入时必须给 meta {name, mkt: SH|SZ|BJ, kind: stock|etf|cb, sector, prev?, limit_pct?}。",
         )
@@ -246,7 +277,8 @@ impl Tool for RecordTradeTool {
                         "limit_pct": { "type": ["integer", "null"] }
                     },
                     "required": ["name", "mkt", "kind"]
-                }
+                },
+                "fees": fees_arg_schema()
             },
             "required": ["code", "side", "qty", "price"]
         })
@@ -287,8 +319,11 @@ impl Tool for RecordTradeTool {
             "receipt": receipt,
             "note": concat!(
                 "已落账并读回。请立即向用户完整宣读收据：",
-                "时间、标的、方向、数量、价格、费用三分项（佣金/印花税/过户费）、现金变动、变动后持仓与现金余额，",
-                "请用户当场核对。账本只增不改；录错用反向一笔冲正。",
+                "时间、标的、方向、数量、价格、费用三分项（佣金/印花税/过户费）及其来源、现金变动、",
+                "变动后持仓与现金余额，请用户当场核对。费用行必须按收据里的 fee_source 标注出处：",
+                "model_estimate 说「系统估算，实际以券商结算为准」、broker_statement 说「券商交割单实收」、",
+                "user_input 说「按您所述」——估算不得说成实收，实收也不得改口成估算。",
+                "账本只增不改；录错用反向一笔冲正。",
             ),
         }))))
     }
@@ -383,7 +418,9 @@ impl Tool for GetTradesTool {
         concat!(
             "查成交流水（最新在前；账本只增不改）。",
             "用途：核对既往成交、定位要冲正的原笔（冲正前必须先查原笔的 id/code/side/qty/price）。",
-            "每条含时间、标的、方向、数量、价格、金额、费用三分项、现金变动、已实现盈亏、备注",
+            "每条含时间、标的、方向、数量、价格、金额、费用三分项与费用来源",
+            "（model_estimate=系统估算 / broker_statement=券商交割单实收 / user_input=主人口述）、",
+            "现金变动、已实现盈亏、备注",
             "（备注尾「（经智能体录入）」= 智能体写入的流水）。",
             "limit 缺省 20、上限 50，本工具是对话侧查询、不取全量——用户要看全量历史时引导去持仓管理界面流水卡。",
         )

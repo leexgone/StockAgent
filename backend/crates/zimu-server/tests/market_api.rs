@@ -211,6 +211,7 @@ async fn refresh_writes_limit_pct_only_when_unconfigured() {
             prev: Some(4.0),
             limit_pct: Some(10), // 数据层配置
         }),
+        fees: None,
     })
     .unwrap();
     let base = spawn_api(fake, s).await;
@@ -272,6 +273,7 @@ async fn refresh_fills_sectors_and_response_carries_them() {
                 prev: None,
                 limit_pct: None,
             }),
+            fees: None,
         })
         .unwrap();
     }
@@ -318,6 +320,7 @@ async fn refresh_sector_map_down_still_returns_200() {
             prev: None,
             limit_pct: None,
         }),
+        fees: None,
     })
     .unwrap();
     let base = spawn_api(fake, s).await;
@@ -659,4 +662,102 @@ async fn cb_list_and_calendar_passthrough() {
     assert_eq!(s["calendar"]["source"], json!("sina_calendar"));
     assert_eq!(s["clock"]["calendar_degraded"], json!(false));
     assert_eq!(s["clock"]["calendar_source"], json!("sina_calendar"));
+}
+
+// ============================================================================
+// P7-T31 / ADR-0035：费用覆盖的 HTTP 边（前端抽屉走的就是这条链，03 §3.1）
+// ============================================================================
+
+#[tokio::test]
+async fn trade_endpoint_fee_override_roundtrip_and_rejections() {
+    let fake = FakeApi::new();
+    let store = seed();
+    store
+        .set_account(&AccountRow {
+            cash: 300_000.0,
+            ..Default::default()
+        })
+        .unwrap();
+    let base = spawn_api(fake, store).await;
+    let http = reqwest::Client::new();
+    let trade = |body: Value| {
+        let http = http.clone();
+        let base = base.clone();
+        async move {
+            http.post(format!("{base}/api/holdings/trade"))
+                .json(&body)
+                .send()
+                .await
+                .unwrap()
+        }
+    };
+
+    // ① 整包覆盖（113071 智领转债中签缴款，交割单三项全 0）→ 201，来源与规则进响应体，
+    //    摊薄成本随实收改（100.00 而非缺省表的 100.50）
+    let resp = trade(json!({
+        "code": "113071", "side": "buy", "qty": 10, "price": 100.0, "note": "中签缴款",
+        "meta": { "name": "智领转债", "mkt": "SH", "kind": "cb" },
+        "fees": { "commission": 0.0, "stamp_tax": 0.0, "transfer_fee": 0.0, "source": "broker_statement" }
+    }))
+    .await;
+    assert_eq!(resp.status(), 201);
+    let r: Value = resp.json().await.unwrap();
+    assert_eq!(r["trade"]["fee"], json!(0.0));
+    assert_eq!(r["trade"]["fee_source"], json!("broker_statement"));
+    assert_eq!(r["preview"]["fee_detail"]["rule"], json!("override"));
+    assert_eq!(r["preview"]["fee_detail"]["source"], json!("broker_statement"));
+    assert!(
+        (r["holding_after"]["cost"].as_f64().unwrap() - 100.0).abs() < 1e-9,
+        "覆盖后成本 = 1000/10：{}",
+        r["holding_after"]["cost"]
+    );
+
+    // ② 半包（缺 transfer_fee）→ 422（整包要求落在结构上：`FeesOverride` 反序列化即拒，
+    //    走 axum Json 拒绝路径、响应体纯文本——故前端不发半包，见 TradeDrawer 的置灰条件）
+    let resp = trade(json!({
+        "code": "600519", "side": "buy", "qty": 100, "price": 112.0,
+        "fees": { "commission": 0.0, "stamp_tax": 0.0, "source": "broker_statement" }
+    }))
+    .await;
+    assert_eq!(resp.status(), 422, "半包覆盖必须拒");
+
+    // ③ 负费用 → 400 ApiError（存储层拒，话术点名问题项）
+    let resp = trade(json!({
+        "code": "600519", "side": "buy", "qty": 100, "price": 112.0,
+        "fees": { "commission": -1.0, "stamp_tax": 0.0, "transfer_fee": 0.0, "source": "broker_statement" }
+    }))
+    .await;
+    assert_eq!(resp.status(), 400);
+    let e: Value = resp.json().await.unwrap();
+    assert!(
+        e["message"].as_str().unwrap_or_default().contains("费用不能为负"),
+        "{e}"
+    );
+
+    // ④ 覆盖里填 model_estimate → 400（估算属计算路径，不能当实收来源）
+    let resp = trade(json!({
+        "code": "600519", "side": "buy", "qty": 100, "price": 112.0,
+        "fees": { "commission": 0.0, "stamp_tax": 0.0, "transfer_fee": 0.0, "source": "model_estimate" }
+    }))
+    .await;
+    assert_eq!(resp.status(), 400);
+
+    // ⑤ GET /api/trades 读回带来源；其余历史行仍是 model_estimate（零回填语义）
+    let rows: Value = http
+        .get(format!("{base}/api/trades"))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let arr = rows.as_array().unwrap();
+    let hit = arr.iter().find(|t| t["code"] == "113071").expect("本笔应在流水里");
+    assert_eq!(hit["fee_source"], json!("broker_statement"));
+    assert!(
+        arr.iter()
+            .filter(|t| t["code"] != "113071")
+            .all(|t| t["fee_source"] == json!("model_estimate")),
+        "非覆盖行恒为 model_estimate"
+    );
 }

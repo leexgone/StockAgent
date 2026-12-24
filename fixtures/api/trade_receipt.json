@@ -16,6 +16,8 @@
     "fee_detail": {
       "amount": 4100.0,
       "commission": 5.0,
+      "rule": "default",
+      "source": "model_estimate",
       "stamp_tax": 0.0,
       "total": 5.0,
       "transfer_fee": 0.0
@@ -42,6 +44,7 @@
     "code": "510300",
     "fee": 5.0,
     "fee_commission": 5.0,
+    "fee_source": "model_estimate",
     "fee_stamp": 0.0,
     "fee_transfer": 0.0,
     "id": 4,

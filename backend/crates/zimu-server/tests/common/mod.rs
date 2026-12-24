@@ -223,6 +223,7 @@ pub fn seed() -> Store {
                 prev: None,
                 limit_pct: None,
             }),
+            fees: None,
         }
     };
     s.record_trade(&buy("600519", "贵州茅台", "SH", Kind::Stock, "白酒", 100, 1500.0))

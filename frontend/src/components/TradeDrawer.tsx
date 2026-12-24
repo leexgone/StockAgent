@@ -8,6 +8,8 @@ import {
   quickTiers,
   validatePrice,
   validateQty,
+  type FeeSource,
+  type FeesOverride,
   type Kind,
   type Side,
   type TradeOutcome,
@@ -94,6 +96,11 @@ export default function TradeDrawer({
   const [submitError, setSubmitError] = useState<string | null>(null);
   // 新标的手工输入（B15：空白账户候选池为空的兜底路径）
   const [manual, setManual] = useState(EMPTY_MANUAL);
+  /* 费用覆盖（03 §3.1 / ADR-0035）：缺省按品种费率估算；勾上后三项必须齐全（整包，
+     不做「部分实收 + 部分估算」的混合口径），来源二选一。后端仍是最终裁判。 */
+  const [feeOverride, setFeeOverride] = useState(false);
+  const [feeStr, setFeeStr] = useState({ commission: "", stamp: "", transfer: "" });
+  const [feeSrc, setFeeSrc] = useState<FeeSource>("broker_statement");
 
   /** 手工表单合法 → 合成未持有候选（price/prev 无行情 → 价格手填、跳过区间拦截，后端仍是裁判） */
   const manualCandidate = useMemo<Candidate | null>(() => {
@@ -126,6 +133,9 @@ export default function TradeDrawer({
     setSubmitError(null);
     setSubmitting(false);
     setManual(EMPTY_MANUAL);
+    setFeeOverride(false);
+    setFeeStr({ commission: "", stamp: "", transfer: "" });
+    setFeeSrc("broker_statement");
     const c = candidates.find((x) => x.code === first);
     setPriceStr(c?.price != null ? fixed(c.price, priceDecimals(c.kind)) : "");
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -149,6 +159,25 @@ export default function TradeDrawer({
   const cost = cur?.cost ?? 0;
   const othersMv = Math.max(0, totalMv - (cur?.mv ?? 0));
 
+  /** 与后端同纪律：非数或负值 = 未填齐（03 §3.1 第 4 条负值拒绝） */
+  const feeNum = (s: string): number | null => {
+    if (s.trim() === "") return null;
+    const v = Number(s);
+    return Number.isFinite(v) && v >= 0 ? v : null;
+  };
+  /** 整包覆盖对象；勾选但三项不齐 → null（此时禁止提交，不打扰后端） */
+  const fees: FeesOverride | null = !feeOverride
+    ? null
+    : (() => {
+        const c = feeNum(feeStr.commission);
+        const s = feeNum(feeStr.stamp);
+        const t = feeNum(feeStr.transfer);
+        return c != null && s != null && t != null
+          ? { commission: c, stamp_tax: s, transfer_fee: t, source: feeSrc }
+          : null;
+      })();
+  const feeIncomplete = feeOverride && fees === null;
+
   /* 实时校验 + 试算（全部 domain 纯函数，与后端逐位一致） */
   const qtyVerdict = cur ? validateQty(cur.kind, side, qty, held) : { valid: true, reason: null };
   let errQty = "";
@@ -166,12 +195,13 @@ export default function TradeDrawer({
 
   const outcome: TradeOutcome | null =
     cur && qty > 0 && price > 0
-      ? applyTrade({ kind: cur.kind, side, qty, price, held, cost, cash, others_mv: othersMv })
+      ? applyTrade({ kind: cur.kind, side, qty, price, held, cost, cash, others_mv: othersMv, fees })
       : null;
 
   const canSubmit =
     !!cur && !!outcome && qty > 0 && !errQty && !badPrice && qty % (meta?.lot ?? 1) === 0 &&
-    (side === "buy" ? !outcome.insufficient_cash : qty <= held) && confirmed && !submitting;
+    (side === "buy" ? !outcome.insufficient_cash : qty <= held) && !feeIncomplete &&
+    confirmed && !submitting;
 
   const tiers = cur ? quickTiers(cur.kind, side, held) : [];
 
@@ -186,6 +216,8 @@ export default function TradeDrawer({
       qty,
       price,
       ...(note.trim() ? { note: note.trim() } : {}),
+      // 券商实收整包覆盖（缺项时前端已置灰按钮，不会带半包出去）
+      ...(fees ? { fees } : {}),
       // 新建持仓需携带 meta（B7：mkt 显式；ETF 无法推断的 limit_pct 由配置带来）
       ...(isNew
         ? {
@@ -386,15 +418,59 @@ export default function TradeDrawer({
             </div>
           </div>
 
+          {/* 费用覆盖入口（03 §3.1）：默认关闭 = 按品种缺省估算 */}
+          <div className="field" id="f-fees" data-od-id="fee-override">
+            <label style={{ display: "flex", gap: 9, alignItems: "center", fontSize: 12, color: "var(--muted)" }}>
+              <span className="switch" style={{ marginTop: -1 }}>
+                <input type="checkbox" id="fee-override-flag" checked={feeOverride}
+                  onChange={(e) => setFeeOverride(e.target.checked)} />
+                <span className="track" />
+              </span>
+              <span>按券商交割单实收录入费用（不勾选则按品种费率估算）</span>
+            </label>
+            {feeOverride && (
+              <>
+                <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr 1fr", gap: 8, marginTop: 10 }}>
+                  {([["commission", "佣金"], ["stamp", "印花税"], ["transfer", "过户费"]] as const).map(([k, label]) => (
+                    <div key={k} className="field" style={{ marginBottom: 0 }}>
+                      <label htmlFor={`fee-${k}`}>{label}（元）</label>
+                      <input className="input num" id={`fee-${k}`} inputMode="decimal" placeholder="0"
+                        value={feeStr[k]} onChange={(e) => setFeeStr((f) => ({ ...f, [k]: e.target.value }))} />
+                    </div>
+                  ))}
+                </div>
+                <div className="field" style={{ marginTop: 10, marginBottom: 0 }}>
+                  <label htmlFor="fee-src">费用出处</label>
+                  <select className="select" id="fee-src" value={feeSrc}
+                    onChange={(e) => setFeeSrc(e.target.value as FeeSource)}>
+                    <option value="broker_statement">券商交割单 / 对账单读数</option>
+                    <option value="user_input">我口述的数</option>
+                  </select>
+                </div>
+                <div className="hint" id="fee-hint" style={feeIncomplete ? { color: "var(--warn)" } : undefined}>
+                  {feeIncomplete
+                    ? "三项都要填、且不能为负——系统不做「部分实收 + 部分估算」的混合口径。"
+                    : "按实收录入：这笔费用不再估算，现金与摊薄成本随实收联动；历史记录不受影响。"}
+                </div>
+              </>
+            )}
+          </div>
+
           <div className="preview" id="preview" data-od-id="trade-preview">
             {pvRow("方向 / 数量", `${side === "buy" ? "买入" : "卖出"} ${qty ? fmt(qty, 0) : "—"} ${unit}`)}
             {pvRow("成交金额", outcome ? money(outcome.amount) : "—")}
             {pvRow(
-              "估算费用",
+              fees ? (feeSrc === "broker_statement" ? "费用（券商实收）" : "费用（按您所述）") : "估算费用",
               outcome ? (
                 <>
                   {money(outcome.fee)}{" "}
-                  <span className="arrow-mock">{outcome.fee <= 5 ? "按最低 5 元佣金" : "佣金 + 税费"}</span>
+                  <span className="arrow-mock">
+                    {fees
+                      ? "已按实收，未做估算"
+                      : outcome.fee <= 5
+                        ? "按最低 5 元佣金"
+                        : "佣金 + 税费"}
+                  </span>
                 </>
               ) : (
                 "—"
@@ -479,5 +555,8 @@ export function receiptToast(r: RecordReceipt): string {
   const unit = UNIT[t.kind];
   const sideText = t.side === "buy" ? "买入" : "卖出";
   const rp = t.realized != null ? ` · 已实现 ${t.realized >= 0 ? "+" : ""}${fmt(t.realized, 2)}` : "";
-  return `已记入：${sideText} ${t.name} ${fmt(t.qty, 0)} ${unit} @ ${fmt(t.price, priceDecimals(t.kind))}${rp}${t.note ? " · " + t.note : ""}`;
+  // 费用来源进 toast（model_estimate 不标注 = 默认口径，不刷屏）
+  const src =
+    t.fee_source === "broker_statement" ? " · 费用按券商实收" : t.fee_source === "user_input" ? " · 费用按您所述" : "";
+  return `已记入：${sideText} ${t.name} ${fmt(t.qty, 0)} ${unit} @ ${fmt(t.price, priceDecimals(t.kind))}${rp}${t.note ? " · " + t.note : ""}${src}`;
 }

@@ -5,7 +5,7 @@
   "schema_version": 1,
   "status": "active",
   "tolerance": 1e-9,
-  "notes": "apply_trade 对应抽屉试算：others_mv = 其他持仓当前市值合计（原型取快照，不随本笔价格变化）；ta_after = others_mv + after_shares×price + cash_after；买入无 realized（null）；清仓后持仓行移除，after_cost 记 null（03 附录约定 3）；over_limit = weight_after > 25（阈值含边界语义见附录比对规则第 5 条）。expect 未列的字段不校验。",
+  "notes": "apply_trade 对应抽屉试算：others_mv = 其他持仓当前市值合计（原型取快照，不随本笔价格变化）；ta_after = others_mv + after_shares×price + cash_after；买入无 realized（null）；清仓后持仓行移除，after_cost 记 null（03 附录约定 3）；over_limit = weight_after > 25（阈值含边界语义见附录比对规则第 5 条）。expect 未列的字段不校验。**费用单点跟随（03 §3.1 第 5 条 / P7-T31）**：`profile` / `fees` 两个可选入参透传给 §3，`f` 只有一个来源——摊薄成本、现金、已实现盈亏、ta/weight 全部跟随同一个 `f`，不存在「费用已改、成本未改」的第二套重算路径。",
   "cases": [
     {
       "id": "dil-buy-first",
@@ -64,6 +64,35 @@
       "tolerance": 1e-6,
       "input": { "kind": "cb", "side": "sell", "qty": 20, "price": 130.0, "held": 120, "cost": 125.0, "cash": 1000.0, "others_mv": 1405.0 },
       "expect": { "amount": 2600.0, "fee": 5.0, "after_shares": 100, "after_cost": 125.0, "cash_after": 3595.0, "insufficient_cash": false, "realized": 95.0, "realized_pct": 3.8, "ta_after": 18000.0, "weight_after": 72.222222, "over_limit": true }
+    },
+    {
+      "id": "dil-cb-default-fee-in-cost",
+      "fn": "apply_trade",
+      "desc": "缺省表路径（转债按内置档仍收最低 5 元，见 fees-cb-buy；形状 = 2026-12 那笔中签缴款按旧口径落账的样子）：amount = 10×100 = 1000，fee = 5；新建仓 after_cost = (0×0 + 1000 + 5)/10 = **100.50**（费用计入成本）；cash_after = 20000 − 1000 − 5 = 18995；ta = 1000 + 18995 = 19995",
+      "tags": ["normal"],
+      "tolerance": 1e-6,
+      "input": { "kind": "cb", "side": "buy", "qty": 10, "price": 100.0, "held": 0, "cost": 0.0, "cash": 20000.0, "others_mv": 0.0 },
+      "expect": { "amount": 1000.0, "fee": 5.0, "after_shares": 10, "after_cost": 100.5, "cash_after": 18995.0, "insufficient_cash": false, "realized": null, "realized_pct": null, "ta_after": 19995.0 }
+    },
+    {
+      "id": "dil-cb-override-zero-fee",
+      "fn": "apply_trade",
+      "desc": "TC1 派生半边（同一笔，交割单三项全 0）：fee = 0 → after_cost = (1000 + 0)/10 = **100.00**（面值，不是 100.50）、cash_after = 20000 − 1000 = **19000**（不是 18995）。**与上例逐字段同输入、只差一个 `fees`** —— 钉住 P0-3「费用一改，成本与现金必须同时改」",
+      "tags": ["normal"],
+      "tolerance": 1e-6,
+      "input": { "kind": "cb", "side": "buy", "qty": 10, "price": 100.0, "held": 0, "cost": 0.0, "cash": 20000.0, "others_mv": 0.0,
+                 "fees": { "commission": 0.0, "stamp_tax": 0.0, "transfer_fee": 0.0, "source": "broker_statement" } },
+      "expect": { "amount": 1000.0, "fee": 0.0, "after_shares": 10, "after_cost": 100.0, "cash_after": 19000.0, "insufficient_cash": false, "realized": null, "realized_pct": null, "ta_after": 20000.0 }
+    },
+    {
+      "id": "dil-override-sell-realized",
+      "fn": "apply_trade",
+      "desc": "卖出侧覆盖：已实现盈亏必须跟覆盖后的费用。amount = 100×30 = 3000；覆盖 fee = ((0.5+1.5)+0.03) = 2.03（缺省表会给 5 + 1.5 + 0.03 = 6.53）；realized = (30−25)×100 − 2.03 = 497.97；realized_pct = 497.97/(25×100)×100 = 19.9188%；卖出不改成本 → after_cost = 25；cash_after = 0 + 3000 − 2.03 = 2997.97；ta = 3000 + 2997.97 = 5997.97",
+      "tags": ["normal"],
+      "tolerance": 1e-6,
+      "input": { "kind": "stock", "side": "sell", "qty": 100, "price": 30.0, "held": 200, "cost": 25.0, "cash": 0.0, "others_mv": 0.0,
+                 "fees": { "commission": 0.5, "stamp_tax": 1.5, "transfer_fee": 0.03, "source": "broker_statement" } },
+      "expect": { "amount": 3000.0, "fee": 2.03, "after_shares": 100, "after_cost": 25.0, "cash_after": 2997.97, "insufficient_cash": false, "realized": 497.97, "realized_pct": 19.9188, "ta_after": 5997.97 }
     }
   ]
 }

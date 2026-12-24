@@ -275,6 +275,7 @@ fn seeded_store() -> SharedStore {
             prev: None,
             limit_pct: None,
         }),
+        fees: None,
     })
     .unwrap();
     Arc::new(Mutex::new(s))
@@ -929,6 +930,7 @@ fn sector_test_store() -> SharedStore {
                 prev: None,
                 limit_pct: None,
             }),
+            fees: None,
         })
         .unwrap();
     }
@@ -999,6 +1001,7 @@ async fn simulate_trade_previews_without_writing() {
         price: 112.0,
         note: String::new(),
         meta: None,
+        fees: None,
     };
     let expected = zimu_agent::lock(&store).simulate_trade(&req).unwrap();
     // ADR-0024 补记：工具输出在 store 结果基础上剥除 over_limit 纪律布尔——
@@ -1094,6 +1097,118 @@ async fn record_trade_rejects_and_leaves_ledger_untouched() {
     let s = zimu_agent::lock(&store);
     assert_eq!(s.trades(50).unwrap().len(), before_trades);
     assert_eq!(s.account().unwrap().cash, before_cash);
+}
+
+// ============================================================================
+// P7-T31 / ADR-0035：单笔费用覆盖（03 §3.1）——工具面半边（收据标注 + 流水读回）
+// ============================================================================
+
+#[tokio::test]
+async fn record_trade_fee_override_receipt_and_readback() {
+    // TC1 + TC4：转债中签缴款按交割单实收（三项全 0）落账——来源必须同时出现在
+    // 收据、试算块与 get_trades 读回里，且摊薄成本/现金随之改（不是只改了费用字段）。
+    let store = seeded_store();
+    let tool = RecordTradeTool { deps: deps_with(store.clone(), FakeApi::arc()) };
+    let out = exec(
+        &tool,
+        json!({
+            "code": "113071", "side": "buy", "qty": 10, "price": 100.0,
+            "note": "智领转债中签缴款",
+            "meta": { "name": "智领转债", "mkt": "SH", "kind": "cb" },
+            "fees": { "commission": 0.0, "stamp_tax": 0.0, "transfer_fee": 0.0, "source": "broker_statement" }
+        }),
+    )
+    .await;
+    let receipt = &out["receipt"];
+    assert_eq!(receipt["trade"]["fee"], 0.0);
+    assert_eq!(receipt["trade"]["fee_source"], "broker_statement");
+    assert_eq!(receipt["preview"]["fee_detail"]["rule"], "override");
+    assert!(
+        (receipt["holding_after"]["cost"].as_f64().unwrap() - 100.0).abs() < 1e-9,
+        "摊薄成本须 = 1000/10（缺省表会算成 100.50）"
+    );
+    // 来源宣读要求内嵌在返回 note 里（模型必然看到，ADR-0012 防线第二层）
+    assert!(out["note"].as_str().unwrap().contains("fee_source"), "{:?}", out["note"]);
+
+    // get_trades 对话侧读回同一来源
+    let gt = GetTradesTool { deps: deps_with(store.clone(), FakeApi::arc()) };
+    let rows = exec(&gt, json!({ "limit": 5 })).await;
+    let hit = rows["trades"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|t| t["code"] == "113071")
+        .expect("流水里应有本笔");
+    assert_eq!(hit["fee_source"], "broker_statement");
+    // 未给 fees 的既有行仍是估算来源（历史行 NULL 读回落 model_estimate）
+    let seeded = rows["trades"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|t| t["code"] == "600519")
+        .expect("seeded 流水应在");
+    assert_eq!(seeded["fee_source"], "model_estimate");
+}
+
+#[tokio::test]
+async fn record_trade_rejects_partial_or_invalid_fees() {
+    // 整包要求由结构强制（缺项即参数不符）；「覆盖必须自带实收来源」与负值由存储层拒。
+    let store = seeded_store();
+    let tool = RecordTradeTool { deps: deps_with(store.clone(), FakeApi::arc()) };
+
+    let err = exec_err(
+        &tool,
+        json!({
+            "code": "600519", "side": "buy", "qty": 100, "price": 112.0,
+            "fees": { "commission": 0.0, "stamp_tax": 0.0, "source": "broker_statement" }
+        }),
+    )
+    .await;
+    assert!(err.contains("参数不符"), "半包覆盖应在参数层被拒：{err}");
+
+    let err = exec_err(
+        &tool,
+        json!({
+            "code": "600519", "side": "buy", "qty": 100, "price": 112.0,
+            "fees": { "commission": 0.0, "stamp_tax": 0.0, "transfer_fee": 0.0, "source": "model_estimate" }
+        }),
+    )
+    .await;
+    assert!(err.contains("来源"), "覆盖禁止把来源填成估算：{err}");
+
+    let err = exec_err(
+        &tool,
+        json!({
+            "code": "600519", "side": "buy", "qty": 100, "price": 112.0,
+            "fees": { "commission": -1.0, "stamp_tax": 0.0, "transfer_fee": 0.0, "source": "broker_statement" }
+        }),
+    )
+    .await;
+    assert!(err.contains("费用不能为负"), "{err}");
+
+    assert_eq!(zimu_agent::lock(&store).trades(50).unwrap().len(), 1, "三次拒绝零写入");
+}
+
+#[tokio::test]
+async fn record_trade_fee_override_does_not_bypass_checks_or_cash() {
+    // TC7 工具面：费用归零不得绕过整手校验，也不得让现金校验失去意义（03 §3.1 第 3 条）。
+    let store = seeded_store();
+    let tool = RecordTradeTool { deps: deps_with(store.clone(), FakeApi::arc()) };
+    let fees = json!({ "commission": 0.0, "stamp_tax": 0.0, "transfer_fee": 0.0, "source": "broker_statement" });
+
+    let err = exec_err(
+        &tool,
+        json!({ "code": "600519", "side": "buy", "qty": 50, "price": 112.0, "fees": fees }),
+    )
+    .await;
+    assert!(err.contains("拒绝"), "整手校验不受费用参数影响：{err}");
+
+    let err = exec_err(
+        &tool,
+        json!({ "code": "600519", "side": "buy", "qty": 10000, "price": 112.0, "fees": fees }),
+    )
+    .await;
+    assert!(err.contains("现金不足"), "费用清零后现金校验仍须生效：{err}");
 }
 
 #[tokio::test]

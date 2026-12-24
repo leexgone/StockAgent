@@ -304,6 +304,7 @@ fn seeded_store() -> SharedStore {
             prev: None,
             limit_pct: None,
         }),
+        fees: None,
     })
     .unwrap();
     Arc::new(Mutex::new(s))
@@ -518,6 +519,7 @@ async fn poll_fills_sectors_once() {
             prev: None,
             limit_pct: None,
         }),
+        fees: None,
     })
     .unwrap();
     let store: SharedStore = Arc::new(Mutex::new(s));
@@ -749,6 +751,7 @@ async fn cb_redeem_and_vol_surge_with_daily_caches() {
                 prev: None,
                 limit_pct: None,
             }),
+            fees: None,
         })
         .unwrap();
 

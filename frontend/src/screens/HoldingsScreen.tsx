@@ -478,7 +478,9 @@ export default function HoldingsScreen() {
           <div className="card-head">
             <div>
               <div className="card-title">委托 / 成交流水</div>
-              <div className="card-sub">本账户记录，不含真实券商成交回报</div>
+              <div className="card-sub">
+                本账户记录，不含真实券商成交回报；费用标「实收 / 口述」者按你明示的数字入账，未标者为系统按品种估算
+              </div>
             </div>
           </div>
           <div className="card-body tight">
@@ -501,7 +503,19 @@ export default function HoldingsScreen() {
                         <td className="txt"><span className={`pill ${t.side === "buy" ? "buy" : "sell"}`}>{t.side === "buy" ? "买入" : "卖出"}</span></td>
                         <td className="num">{fmt(t.qty, 0)}</td>
                         <td className="num">{fmt(t.price, priceDecimals(t.kind))}</td>
-                        <td className="num" style={{ color: "var(--muted)" }}>{fmt(t.fee, 2)}</td>
+                        <td className="num" style={{ color: "var(--muted)" }}>
+                          {fmt(t.fee, 2)}
+                          {/* 费用来源（03 §3.1）：估算不标注（默认口径），只在实收/口述时点出来 */}
+                          {t.fee_source !== "model_estimate" && (
+                            <span
+                              id={`fee-src-${t.id}`}
+                              style={{ fontSize: 11, marginLeft: 4, color: "var(--muted)" }}
+                              title={t.fee_source === "broker_statement" ? "券商交割单实收" : "主人口述"}
+                            >
+                              {t.fee_source === "broker_statement" ? "实收" : "口述"}
+                            </span>
+                          )}
+                        </td>
                         <td className={`num ${t.realized == null ? "" : dirClass(t.realized)}`}>
                           {t.realized == null ? "—" : (t.realized > 0 ? "+" : "") + fmt(t.realized, 2)}
                         </td>

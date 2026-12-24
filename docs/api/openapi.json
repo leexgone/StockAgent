@@ -780,7 +780,7 @@
             }
           },
           "400": {
-            "description": "输入问题：数量非整手/超可卖、价格非正、市场码非法",
+            "description": "输入问题：数量非整手/超可卖、价格非正、市场码非法；费用覆盖为负或来源非实收（03 §3.1）",
             "content": {
               "application/json": {
                 "schema": {
@@ -800,7 +800,7 @@
             }
           },
           "422": {
-            "description": "业务规则拦截：涨跌停越界（out_of_limit_range，带 limit_down/limit_up/decimals）、现金不足（insufficient_cash，带 cash_after）、新建持仓缺 meta（need_meta）",
+            "description": "业务规则拦截：涨跌停越界（out_of_limit_range，带 limit_down/limit_up/decimals）、现金不足（insufficient_cash，带 cash_after）、新建持仓缺 meta（need_meta）。另注：**`fees` 缺项（非整包）也落 422**——整包要求定义在 `FeesOverride` 结构上（03 §3.1 第 1 条），由请求体反序列化拒绝，响应体是 axum 纯文本而非本 ApiError 形状；前端抽屉在三项不齐时置灰提交按钮，不发半包",
             "content": {
               "application/json": {
                 "schema": {
@@ -2441,7 +2441,9 @@
           "commission",
           "stamp_tax",
           "transfer_fee",
-          "total"
+          "total",
+          "rule",
+          "source"
         ],
         "properties": {
           "amount": {
@@ -2452,11 +2454,64 @@
             "type": "number",
             "format": "double"
           },
+          "rule": {
+            "$ref": "#/components/schemas/FeeRule",
+            "description": "本次三分项是缺省表 / 配置档 / 外部覆盖算出来的（只回显，不落库）"
+          },
+          "source": {
+            "$ref": "#/components/schemas/FeeSource",
+            "description": "数字来源（落库 `trades.fee_source`）"
+          },
           "stamp_tax": {
             "type": "number",
             "format": "double"
           },
           "total": {
+            "type": "number",
+            "format": "double"
+          },
+          "transfer_fee": {
+            "type": "number",
+            "format": "double"
+          }
+        }
+      },
+      "FeeRule": {
+        "type": "string",
+        "description": "计算规则：**这个数是怎么来的**（计算时属性，只回显不落库，03 §3.1）",
+        "enum": [
+          "default",
+          "profile",
+          "override"
+        ]
+      },
+      "FeeSource": {
+        "type": "string",
+        "description": "费用来源：这组数字**是谁给的**（落库 `trades.fee_source`，审计面，03 §3.1）",
+        "enum": [
+          "model_estimate",
+          "broker_statement",
+          "user_input"
+        ]
+      },
+      "FeesOverride": {
+        "type": "object",
+        "description": "券商实收整包覆盖（03 §3.1 第 1 条）。\n\n**三项 + 来源全部必填**：serde 层即强制整包，不给部分覆盖的入口——否则「佣金是券商的、\n印花税是估的」会让单一 `source` 失真（交割单本来就三项齐全）。`0` 是合法值，\n与「未给覆盖」严格区分（`Option<FeesOverride>` 的 None）。",
+        "required": [
+          "commission",
+          "stamp_tax",
+          "transfer_fee",
+          "source"
+        ],
+        "properties": {
+          "commission": {
+            "type": "number",
+            "format": "double"
+          },
+          "source": {
+            "$ref": "#/components/schemas/FeeSource"
+          },
+          "stamp_tax": {
             "type": "number",
             "format": "double"
           },
@@ -3631,6 +3686,17 @@
           "code": {
             "type": "string"
           },
+          "fees": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/FeesOverride",
+                "description": "券商实收整包覆盖（03 §3.1）：缺省 = 按缺省表/配置档推算。\n**来源随本字段一起给**（`fees.source`），顶层不设 `fee_source`——\n整包覆盖的自洽要求，不给「三项部分覆盖 + 单一来源」的混合态留入口。"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "meta": {
             "oneOf": [
               {
@@ -3675,7 +3741,8 @@
           "fee_stamp",
           "fee_transfer",
           "cash_delta",
-          "note"
+          "note",
+          "fee_source"
         ],
         "properties": {
           "amount": {
@@ -3696,6 +3763,10 @@
           "fee_commission": {
             "type": "number",
             "format": "double"
+          },
+          "fee_source": {
+            "$ref": "#/components/schemas/FeeSource",
+            "description": "费用数字来源（03 §3.1）。历史行 NULL → `model_estimate`（v7 零回填）"
           },
           "fee_stamp": {
             "type": "number",

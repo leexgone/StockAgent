@@ -18,6 +18,12 @@ export type Kind = "stock" | "etf" | "cb";
 /** 交易方向 */
 export type Side = "buy" | "sell";
 
+/** 费用来源（03 §3.1；落库 `trades.fee_source`） */
+export type FeeSource = "model_estimate" | "broker_statement" | "user_input";
+
+/** 费用计算规则（03 §3.1；计算时属性，只回显不落库） */
+export type FeeRule = "default" | "profile" | "override";
+
 /** 分母为 0 → 比率取 0（03 §5 除零防护；JS 中 -0 === 0 成立，负零一并覆盖） */
 export function ratio(num: number, den: number): number {
   return den === 0 ? 0 : num / den;

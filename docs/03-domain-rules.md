@@ -60,20 +60,57 @@ limit_down = floor((units × (100 − pct) + 50) / 100) / 10^decimals
 
 ## 3. 费用估算
 
+成交额 `amount = qty × price` 恒现算，**不受任何覆盖影响**（覆盖只替费用，不替成交额）。费用三分项的取值来源按优先级取**第一个命中**：
+
+1. **单笔覆盖 `fees`**（P7-T31 / ADR-0035）：调用方给出券商实收三项 + 来源 `source`，此时**不做任何计算**，三项原样入账。
+2. **品种 × 市场档 `profile`**（P7-T32 起由配置行提供）：命中配置行按该行费率计算，`rule = profile`。
+3. **内置缺省表**：无 `profile` 时的兜底，`rule = default`。
+
 ```
-佣金     = max(5, 成交金额 × 0.00025)          # 万 2.5，单笔最低 5 元
-印花税   = 卖出 且 kind === 'stock' 时 成交金额 × 0.0005   # 0.05%，单向卖出
-过户费   = kind === 'stock' 时 成交金额 × 0.00001        # 0.001%
-总费用   = 佣金 + 印花税 + 过户费
+佣金     = max(commission_min, amount × rate(commission_bp))
+印花税   = 卖出时 amount × rate(stamp_bp)        # 买入恒 0；bp = 0 即该品种不收
+过户费   = amount × rate(transfer_bp)             # 双向；bp = 0 即该品种不收
+总费用   = 佣金 + 印花税 + 过户费                 # 累加顺序固定（附录约定 7）
 ```
 
-实现见 `holdings.html:320`。ETF 与可转债免印花税、免过户费。
+`rate(bp) = bp / 1_000_000`（百万分率 → f64）。**必须是除法**：`bp as f64 / 1e6` 与十进制字面量（`0.00025`）同为真值的最接近 f64 ⇒ 逐位相等；写成 `× 1e-6` 会先舍入系数、可能差 1 ulp，压线的临界用例（`amount` = 20000 / 20400）即翻。换算唯一出处 = `zimu-domain::fees::rate_from_bp`，禁止第二处换算。
+
+**内置缺省表**（`FeeProfile::builtin(kind)`；不含市场维度——市场差异走配置行覆盖）：
+
+| `kind` | 佣金 | 佣金最低 | 印花税（仅卖出） | 过户费（双向） |
+|---|---|---|---|---|
+| `stock` | 万 2.5（`250`） | 5.00 元 | 0.05%（`500`） | 0.001%（`10`） |
+| `etf` | 万 2.5（`250`） | 5.00 元 | 0 | 0 |
+| `cb` | 万 2.5（`250`） | 5.00 元 | 0 | 0 |
+
+> 万 2.5 / 最低 5 元是**代码兜底假设，不是从券商查来的**——主人的实测费率补进配置行后即覆盖本表；`amount ≤ 20000` 的成交恒被最低值托底、与费率无关，故小账户流水反算不出真实费率。`cb` 免佣（2026-12-23 东方财富交割单实测 0.000）随 P7-T32 翻为本表 `0 / 0`，届时同步 `fixtures/golden/fees.json` 的 `fees-cb-buy` 期望——**期望值翻转必须两侧 runner 同时变红**，这是「行为变更显式评审」的机制。
+
+实现：`backend/crates/zimu-domain/src/fees.rs`（唯一 Rust 实现）+ `frontend/src/domain/fees.ts`（TS 镜像，逐位同形）。原型 `design/assets/data.js` 的 `fee()` 是 P1 期口径的历史形态，`design/` 已冻结不再同步。
 
 过户费对**所有**股票收取：自 2022-04-29 起沪深两市均按成交金额 0.001% 收取——「沪市过户费」文案已随 P1-T3（2026-10-28，B3）统一为「过户费 0.001%（沪深两市均收）」。
 
 可转债「转股」的费用与税务和买卖不同，超出产品范围（本系统不对接交易系统，转股费用口径缺失，永不做成交假设）；未来若覆盖，先补本节口径再进实现。
 
-> 界面必须始终带一句「实际以券商结算为准」。
+### 3.1 来源与规则标注（P7-T31，ADR-0035）
+
+| 字段 | 取值 | 语义 | 落库 |
+|---|---|---|---|
+| `source` | `model_estimate`（缺省） | 按缺省表 / 配置档推算 | ✅ `trades.fee_source` |
+| | `broker_statement` | 券商对账单 / 交割单读数 | ✅ |
+| | `user_input` | 主人口述 | ✅ |
+| `rule` | `default` | 走内置缺省表（无配置命中） | ❌ 计算时属性，不落库 |
+| | `profile` | 命中品种 × 市场配置行 | ❌ |
+| | `override` | 单笔覆盖，未计算 | ❌ |
+
+规则五条：
+
+1. **覆盖必须整包、且自带实收来源**：三项 + `source` 一次给全，**不做部分覆盖**——否则「佣金是券商的、印花税是估的」会让单一 `source` 失真（交割单本来就三项齐全）。`source` 必须是实收类（`broker_statement` / `user_input`）：`model_estimate` 属计算路径，出现在覆盖里等于把「估算」与「实收」混成一层，直接拒。`0` 是合法值，且与「未给覆盖」严格区分（这正是需求要求的「`0` 需能与未配置区分开」）。
+2. **总费用永远现算**：即便给了覆盖，`total` 仍按附录约定 7 的顺序累加三项，不接受调用方传第四个「合计」入口（防三项与合计不自洽）。
+3. **覆盖不参与校验、也不绕过校验**：整手与可卖数量（§1）、涨跌停（§2）、现金充足（§4）四项判定**先于**费用组装；费用是既成事实，不拒绝，但覆盖合计与估算差超阈值时给**非拦截提示**（记账链 `warnings`，不拦截落账）。
+4. **负值拒绝**：任一项 < 0 → `BadInput`（费用不能为负）。
+5. **派生量单点跟随**：摊薄成本、现金、总资产、权重全部走 §4 公式里的同一个 `f`（= 总费用），不存在「费用已改、成本未改」的第二套重算路径。
+
+> 界面免责句按来源分支：`model_estimate` 带「实际以券商结算为准」；`broker_statement` / `user_input` 改为「按券商交割单实收」/「按主人明示」——已实测的费用再说「以券商结算为准」是谎报。
 
 ## 4. 摊薄成本与已实现盈亏
 
@@ -531,8 +568,8 @@ recalc（§5）从 holdings 现值全部现算——维护后仪表盘 / 诊断 
 | 组文件 | `fn` | 正文 | 输入 → 输出概要 |
 |---|---|---|---|
 | `lot.json` | `lot_size` / `price_decimals` / `validate_qty` / `quick_tiers` | §1 | `kind`(,`side`,`qty`,`held`) → 手数 / 小数位 / `{valid,reason}` / 档位数组 |
-| `fees.json` | `fee` | §3 | `kind,side,qty,price` → `amount,commission,stamp_tax,transfer_fee,total` |
-| `dilution.json` | `apply_trade` | §4 | `kind,side,qty,price,held,cost,cash,others_mv` → 摊薄成本 / 已实现 / 现金 / 调整后仓位与超限判定 |
+| `fees.json` | `fee` | §3 | `kind,side,qty,price`(,`profile?`,`fees?`) → `amount,commission,stamp_tax,transfer_fee,total,rule,source`（`profile` = `{commission_bp,commission_min,stamp_bp,transfer_bp,rule}`；`fees` = `{commission,stamp_tax,transfer_fee,source}` 整包，见 §3.1） |
+| `dilution.json` | `apply_trade` | §4 | `kind,side,qty,price,held,cost,cash,others_mv`(,`profile?`,`fees?`) → 摊薄成本 / 已实现 / 现金 / 调整后仓位与超限判定（费用入参透传 §3，`f` 单点跟随） |
 | `recalc.json` | `recalc` | §5 | `cash,holdings[]` → `per[]` 逐笔派生 + `agg` 组合汇总 |
 | `discipline.json` | `check` / `sell_to` | §6 | 纪律四条 `{value,threshold,pass}` / 降仓卖出数量 |
 | `perf.json` | `perf` | §7 | `nav[],bench[]` → `cum,bench_cum,ann_vol,mdd,bench_mdd,sharpe,win_rate,bench_vol,beta,corr`（B11 定稿后十字段） |
@@ -550,6 +587,8 @@ recalc（§5）从 holdings 现值全部现算——维护后仪表盘 / 诊断 
 4. **纪律压线**：恰好等于阈值算安全（见比对规则第 5 条）。
 5. **费用输出不舍入**：§3 公式结果保留原始精度（估算口径）；分位舍入是展示层与券商结算的事，领域库不做。
 6. **align_bench 的 null ≠ perf 的全 0**：对齐失败（§7 基准对齐段五分支）返回 null 表达「整段不可对齐、不画不伪装」；调用方随后以**空 bench** 喂 perf，得到 `bench_*` 全 0 的既有降级形态（「基准不可用」）——两层语义不得混同，null 不是数值结果。
+7. **费用累加顺序固定**：`total = ((佣金 + 印花税) + 过户费)`，两侧实现照抄同一顺序（原型 `holdings.html` 同序，P1 期起未变）。覆盖态同样只替三分项、`total` 现算（§3.1 第 2 条）——不给调用方第四个「合计」入口。
+8. **`schema_version` 只在破坏性变更时递增**：新增**可选**入参字段与新输出字段（老用例逐字不动、`expect` 未列字段不校验）不算破坏性，不递增——「老用例照常全绿」本身就是向后兼容的验收定义（P7-T31 据此把 `fees` / `dilution` 留在 v1）。
 
 ### 已知缝隙（历史存档；两条均已定稿并入正文与 fixtures）
 

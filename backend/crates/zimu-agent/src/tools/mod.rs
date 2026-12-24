@@ -17,8 +17,8 @@
 //! | `market_status` | 只读 | `zimu-market::clock`（03 §9 生产口径） |
 //! | `get_quote` | 只读 | sidecar 实时行 + `zimu-domain::price_limit`（03 §2） |
 //! | `get_holdings` | 只读 | `store.portfolio()` → `zimu-domain::recalc`（03 §5） |
-//! | `simulate_trade` | 只读（试算不落库） | `store.simulate_trade` → fees/dilution/lot（03 §1/§3/§4） |
-//! | `record_trade` | **写账本**（trades+持仓+现金，与界面录入同一事务） | `store.record_trade`（03 §1–§4，ADR-0012） |
+//! | `simulate_trade` | 只读（试算不落库；可整包 `fees` 覆盖为券商实收） | `store.simulate_trade` → fees/dilution/lot（03 §1/§3/§3.1/§4） |
+//! | `record_trade` | **写账本**（trades+持仓+现金，与界面录入同一事务；`fees.source` 落库 v7） | `store.record_trade`（03 §1–§4 与 §3.1，ADR-0012/0035） |
 //! | `adjust_cash` | **写账本**（现金绝对值覆盖，不写流水） | `store.update_account`（ADR-0009/0012） |
 //! | `get_trades` | 只读（流水账本，最新在前） | `store.trades` |
 //! | `upsert_holding` | **写账本**（快照校正：整行覆盖 + holding_edits 留痕，三不动） | `store.upsert_holding`（03 §13，ADR-0013） |
@@ -49,6 +49,12 @@
 //! false + 先补 docs/07 C13 两洞）。快照校正（upsert/remove_holding）
 //! 自 ADR-0013 起同样进工具面（初始化映射 / 定期校准 / 场外变动）：整行覆盖
 //! 先读后改、删除须对话内两步确认（复述整行 → 用户明确同意，人格纪律）。
+//!
+//! **费用覆盖（P7-T31 / ADR-0035，03 §3.1）**：缺省按品种缺省表估算；`fees` 是**整包**覆盖
+//! （三项 + 实收来源，半包在参数层即拒），存储层另拒负值与 `source = model_estimate`。
+//! 覆盖**不绕过任何校验**（整手/可卖/涨跌停/现金四项顺序不变），但派生量必须跟随——
+//! 靠 `dilution::apply_trade` 只调一次 `fee` 取得唯一 `f`，结构上不存在「费用改了成本没改」。
+//! 覆盖合计与估算差超 `max(10 元, 成交额 1%)` 时进 `preview.warnings` 非拦截提示。
 //!
 //! **自选三件（ADR-0025）不进「账本」范畴**：写自选 = 预警判定范围变更（不动现金、
 //! 不写流水、不进 recalc），故不受「数字必须用户明示」约束——`name`/`kind` 可由行情

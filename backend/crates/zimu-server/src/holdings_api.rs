@@ -151,9 +151,9 @@ pub async fn get_trades(State(store): State<SharedStore>, Query(q): Query<Trades
     request_body = TradeRequest,
     responses(
         (status = 201, description = "录入收据：trade 行 + 变动后持仓（清仓为 null）+ 试算预览 + warnings（非拦截性交易校验提示，如奇零股；纪律提示不进链——ADR-0024 补记）", body = RecordReceipt),
-        (status = 400, description = "输入问题：数量非整手/超可卖、价格非正、市场码非法", body = ApiError),
+        (status = 400, description = "输入问题：数量非整手/超可卖、价格非正、市场码非法；费用覆盖为负或来源非实收（03 §3.1）", body = ApiError),
         (status = 404, description = "持仓里没有该标的（卖出/减仓）", body = ApiError),
-        (status = 422, description = "业务规则拦截：涨跌停越界（out_of_limit_range，带 limit_down/limit_up/decimals）、现金不足（insufficient_cash，带 cash_after）、新建持仓缺 meta（need_meta）", body = ApiError),
+        (status = 422, description = "业务规则拦截：涨跌停越界（out_of_limit_range，带 limit_down/limit_up/decimals）、现金不足（insufficient_cash，带 cash_after）、新建持仓缺 meta（need_meta）。另注：**`fees` 缺项（非整包）也落 422**——整包要求定义在 `FeesOverride` 结构上（03 §3.1 第 1 条），由请求体反序列化拒绝，响应体是 axum 纯文本而非本 ApiError 形状；前端抽屉在三项不齐时置灰提交按钮，不发半包", body = ApiError),
         (status = 500, description = "存储层内部错误", body = ApiError),
     )
 )]

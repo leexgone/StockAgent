@@ -4,7 +4,7 @@
  */
 
 import { THRESHOLD_EPS, type Kind, type Side } from "./common";
-import { fee } from "./fees";
+import { fee, type FeeProfile, type FeesOverride } from "./fees";
 
 /** 单票占组合上限 %（03 §6 第一条；试算超限判定用它） */
 export const SINGLE_STOCK_LIMIT = 25;
@@ -22,6 +22,10 @@ export type ApplyTradeInput = {
   cash: number;
   /** 其他持仓当前市值合计（原型取快照，不随本笔价格变化） */
   others_mv: number;
+  /** 费率档（缺省 = builtinFeeProfile(kind)，03 §3） */
+  profile?: FeeProfile | null;
+  /** 券商实收整包覆盖（给出即不计算，03 §3.1） */
+  fees?: FeesOverride | null;
 };
 
 export type TradeOutcome = {
@@ -44,9 +48,22 @@ export type TradeOutcome = {
   over_limit: boolean;
 };
 
-/** 试算一笔交易（原型 `holdings.html:352`）。买入费用计入摊薄成本；卖出不改成本。 */
+/**
+ * 试算一笔交易（原型 `holdings.html:352`）。买入费用计入摊薄成本；卖出不改成本。
+ *
+ * 费用单点跟随（03 §3.1 第 5 条）：本函数只调一次 `fee`，其 `total` 是唯一费用值 `f`——
+ * 摊薄成本、现金、已实现盈亏、ta/weight 全从它派生，故「费用已改、成本未改」在结构上
+ * 不可能发生，不需要第二处重算代码。
+ */
 export function applyTrade(inp: ApplyTradeInput): TradeOutcome {
-  const breakdown = fee({ kind: inp.kind, side: inp.side, qty: inp.qty, price: inp.price });
+  const breakdown = fee({
+    kind: inp.kind,
+    side: inp.side,
+    qty: inp.qty,
+    price: inp.price,
+    profile: inp.profile,
+    fees: inp.fees,
+  });
   const amount = breakdown.amount;
   const f = breakdown.total;
 

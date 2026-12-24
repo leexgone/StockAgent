@@ -5,7 +5,7 @@
   "schema_version": 1,
   "status": "active",
   "tolerance": 1e-9,
-  "notes": "佣金 = max(5, amount×0.00025)；印花税 = 卖出且 stock 时 amount×0.0005；过户费 = stock 时 amount×0.00001（沪深均收，B3 只改文案不改公式）。输出不做分位舍入，保留原始精度（03 附录约定 5）。",
+  "notes": "内置缺省表（03 §3）：stock/etf/cb 佣金 = max(5, amount×万2.5)，stock 印花税 = 卖出 amount×0.05%、过户费 = amount×0.001%（沪深均收，B3 只改文案不改公式），etf/cb 免印花免过户。P7-T31 新增两个**可选**入参：`profile`（品种×市场档，字段 commission_bp/commission_min/stamp_bp/transfer_bp/rule，bp 为百万分率）与 `fees`（券商实收整包三项 + source）；输出新增 `rule` / `source`（expect 未列字段不校验，故老用例逐字不动 = 03 附录约定 8）。覆盖态 amount 仍现算、total 仍按累加顺序现算（03 §3.1 第 1/2 条）。输出不做分位舍入，保留原始精度（03 附录约定 5）。",
   "cases": [
     {
       "id": "fees-stock-buy-min",
@@ -62,6 +62,76 @@
       "tags": ["boundary"],
       "input": { "kind": "cb", "side": "buy", "qty": 120, "price": 126.72 },
       "expect": { "amount": 15206.4, "commission": 5.0, "stamp_tax": 0.0, "transfer_fee": 0.0, "total": 5.0 }
+    },
+    {
+      "id": "fees-stock-regression-4525",
+      "fn": "fee",
+      "desc": "TC2 纯函数半边（形状：低额买入，成交额 4525 全被最低值托底）：amount = 500×9.05 = 4525.0（f64 落回整值，误差 3.6e-13 < 半 ulp 4.5e-13）；佣金 max(5, 4525×0.00025 = 1.13125) = 5；过户费 4525×0.00001 = 0.04525（长尾小数——正是逐位回归要钉的形态）；买入无印花；total = ((5+0)+0.04525)。缺省表逐位不变的回归锚",
+      "tags": ["normal"],
+      "input": { "kind": "stock", "side": "buy", "qty": 500, "price": 9.05 },
+      "expect": { "amount": 4525.0, "commission": 5.0, "stamp_tax": 0.0, "transfer_fee": 0.04525, "total": 5.04525, "rule": "default", "source": "model_estimate" }
+    },
+    {
+      "id": "fees-stock-regression-3306-sell",
+      "fn": "fee",
+      "desc": "TC3 纯函数半边（形状：小额卖出，佣金仍被最低值托底）：amount = 600×5.51 = 3306.0；佣金 max(5, 0.8265) = 5；印花 3306×0.0005 = 1.653；过户 3306×0.00001 = 0.03306；total = ((5+1.653)+0.03306) = 6.68606",
+      "tags": ["normal"],
+      "input": { "kind": "stock", "side": "sell", "qty": 600, "price": 5.51 },
+      "expect": { "amount": 3306.0, "commission": 5.0, "stamp_tax": 1.653, "transfer_fee": 0.03306, "total": 6.68606, "rule": "default", "source": "model_estimate" }
+    },
+    {
+      "id": "fees-override-broker-zero",
+      "fn": "fee",
+      "desc": "TC1 纯函数半边（113071 智领转债中签缴款，券商交割单三项全 0）：amount 仍现算 = 10×100 = 1000；覆盖整包生效 → 三项原样 0，total = ((0+0)+0) = 0；缺省表本会给出佣金 5（见 fees-cb-buy），覆盖后归零且 `0` 与「未配置」可区分（03 §3.1 第 1 条）",
+      "tags": ["normal"],
+      "input": { "kind": "cb", "side": "buy", "qty": 10, "price": 100.0,
+                 "fees": { "commission": 0.0, "stamp_tax": 0.0, "transfer_fee": 0.0, "source": "broker_statement" } },
+      "expect": { "amount": 1000.0, "commission": 0.0, "stamp_tax": 0.0, "transfer_fee": 0.0, "total": 0.0, "rule": "override", "source": "broker_statement" }
+    },
+    {
+      "id": "fees-override-odd-values",
+      "fn": "fee",
+      "desc": "覆盖不必与成交额成比例（真实交割单就是三个独立数）：amount = 1000×12.5 = 12500 现算；三项取 3.17 / 6.25 / 0.125，total = ((3.17+6.25)+0.125) = 9.545 现算——**不接受调用方传合计**；source 可为 user_input（主人口述）",
+      "tags": ["normal"],
+      "input": { "kind": "stock", "side": "sell", "qty": 1000, "price": 12.5,
+                 "fees": { "commission": 3.17, "stamp_tax": 6.25, "transfer_fee": 0.125, "source": "user_input" } },
+      "expect": { "amount": 12500.0, "commission": 3.17, "stamp_tax": 6.25, "transfer_fee": 0.125, "total": 9.545, "rule": "override", "source": "user_input" }
+    },
+    {
+      "id": "fees-profile-rate-not-min",
+      "fn": "fee",
+      "desc": "TC6：配置档 `commission_bp = 250`（万 2.5）且 `commission_min = 0`（免最低），amount = 1000×100 = 100000 → 佣金 = max(0, 25.0) = 25.00，证明**费率而非最低值**起作用；etf 档免印花免过户 → total = 佣金",
+      "tags": ["boundary"],
+      "input": { "kind": "etf", "side": "buy", "qty": 1000, "price": 100.0,
+                 "profile": { "commission_bp": 250, "commission_min": 0.0, "stamp_bp": 0, "transfer_bp": 0, "rule": "profile" } },
+      "expect": { "amount": 100000.0, "commission": 25.0, "stamp_tax": 0.0, "transfer_fee": 0.0, "total": 25.0, "rule": "profile", "source": "model_estimate" }
+    },
+    {
+      "id": "fees-profile-min-only",
+      "fn": "fee",
+      "desc": "「免比例、留最低」也配得出：`commission_bp = 0` + `commission_min = 5` → 佣金恒 5（与内置缺省在小额区间偶然同值，但来源不同、rule 不同）；过户费 2000×0.00001 = 0.02；买入无印花",
+      "tags": ["boundary"],
+      "input": { "kind": "stock", "side": "buy", "qty": 100, "price": 20.0,
+                 "profile": { "commission_bp": 0, "commission_min": 5.0, "stamp_bp": 500, "transfer_bp": 10, "rule": "profile" } },
+      "expect": { "amount": 2000.0, "commission": 5.0, "stamp_tax": 0.0, "transfer_fee": 0.02, "total": 5.02, "rule": "profile", "source": "model_estimate" }
+    },
+    {
+      "id": "fees-profile-custom-rate",
+      "fn": "fee",
+      "desc": "自定义费率卖出三项齐全（示例档万 1.3 / 最低 0.1）：amount = 1000×30 = 30000；佣金 max(0.1, 30000×(130/1e6) = 3.9) = 3.9；印花 30000×0.0005 = 15；过户 30000×0.00001 = 0.3；total = ((3.9+15)+0.3) = 19.2",
+      "tags": ["normal"],
+      "input": { "kind": "stock", "side": "sell", "qty": 1000, "price": 30.0,
+                 "profile": { "commission_bp": 130, "commission_min": 0.1, "stamp_bp": 500, "transfer_bp": 10, "rule": "profile" } },
+      "expect": { "amount": 30000.0, "commission": 3.9, "stamp_tax": 15.0, "transfer_fee": 0.3, "total": 19.2, "rule": "profile", "source": "model_estimate" }
+    },
+    {
+      "id": "fees-profile-bp-bitwise-legacy",
+      "fn": "fee",
+      "desc": "**1-ulp 守卫（03 §3 的 rate 必须是除法）**：显式给一张与内置 stock 档等值的 profile（250 bp），amount = 204×100 = 20400 → 佣金必须与内置路径逐位相同的 5.1（`250/1e6` 与字面量 `0.00025` 同为最接近 f64）；过户 20400×0.00001 = 0.204；total = ((5.1+0)+0.204) = 5.304",
+      "tags": ["boundary"],
+      "input": { "kind": "stock", "side": "buy", "qty": 204, "price": 100.0,
+                 "profile": { "commission_bp": 250, "commission_min": 5.0, "stamp_bp": 500, "transfer_bp": 10, "rule": "profile" } },
+      "expect": { "amount": 20400.0, "commission": 5.1, "stamp_tax": 0.0, "transfer_fee": 0.204, "total": 5.304, "rule": "profile", "source": "model_estimate" }
     }
   ]
 }

@@ -4,6 +4,7 @@
 
 use zimu_domain::Kind;
 use zimu_domain::Side;
+use zimu_domain::fees::{FeeRule, FeeSource, FeesOverride};
 use zimu_store::{
     AccountRow, EditOp, EquitySnapshotRow, HoldingEditError, HoldingUpsert, NewAdvice, NewAlert,
     NewHoldingMeta, NewWatchlist, RecordError, Store, TradeRequest, WatchlistError,
@@ -28,7 +29,13 @@ fn buy(code: &str, qty: i64, price: f64, m: NewHoldingMeta) -> TradeRequest {
         price,
         note: String::new(),
         meta: Some(m),
+        fees: None,
     }
+}
+
+/// 整包覆盖（03 §3.1）：测试里按需替换 source 与三项
+fn broker(commission: f64, stamp_tax: f64, transfer_fee: f64) -> FeesOverride {
+    FeesOverride { commission, stamp_tax, transfer_fee, source: FeeSource::BrokerStatement }
 }
 
 fn seed_store(cash: f64) -> Store {
@@ -81,6 +88,7 @@ fn add_to_existing_dilutes_cost() {
             price: 20.0,
             note: String::new(),
             meta: None,
+            fees: None,
         })
         .unwrap();
     assert_eq!(r.holding_after.as_ref().unwrap().shares, 200);
@@ -102,6 +110,7 @@ fn sell_to_zero_removes_holding() {
             price: 4.2,
             note: String::new(),
             meta: None,
+            fees: None,
         })
         .unwrap();
     assert!(r.removed);
@@ -124,6 +133,7 @@ fn rejects_odd_lot_sell() {
         price: 10.0,
         note: String::new(),
         meta: None,
+        fees: None,
     });
     assert!(matches!(e, Err(RecordError::BadInput(_))), "got {e:?}");
 }
@@ -140,6 +150,7 @@ fn rejects_sell_exceeding_held() {
         price: 10.0,
         note: String::new(),
         meta: None,
+        fees: None,
     });
     assert!(matches!(e, Err(RecordError::BadInput(_))));
 }
@@ -203,6 +214,7 @@ fn sells_nonexistent_holding_rejected() {
         price: 10.0,
         note: String::new(),
         meta: None,
+        fees: None,
     });
     assert!(matches!(e, Err(RecordError::NoHolding { .. })));
 }
@@ -217,6 +229,7 @@ fn buy_new_without_meta_rejected() {
         price: 10.0,
         note: String::new(),
         meta: None,
+        fees: None,
     });
     assert!(matches!(e, Err(RecordError::NeedMeta { .. })));
 }
@@ -247,6 +260,7 @@ fn trade_log_records_fee_breakdown_and_order() {
         price: 12.0,
         note: "止盈".into(),
         meta: None,
+        fees: None,
     })
     .unwrap();
     let log = s.trades(10).unwrap();
@@ -809,6 +823,7 @@ fn watchlist_migrates_v1_db_to_v2() {
             "DROP TABLE watchlist; DROP TABLE holding_edits;
              DROP TABLE chat_messages; DROP TABLE channel_bindings;
              ALTER TABLE advice_history DROP COLUMN discipline_refs;
+             ALTER TABLE trades DROP COLUMN fee_source;
              PRAGMA user_version = 1;",
         )
         .unwrap();
@@ -865,9 +880,10 @@ fn v5_db_rebuilds_mkt_check_and_accepts_bj() {
                added_at TEXT NOT NULL);
              INSERT INTO watchlist_v5
                SELECT code,name,mkt,kind,limit_pct,sector,note,added_at FROM watchlist;
-             DROP TABLE watchlist;
-             ALTER TABLE watchlist_v5 RENAME TO watchlist;
-             PRAGMA user_version = 5;",
+              DROP TABLE watchlist;
+              ALTER TABLE watchlist_v5 RENAME TO watchlist;
+              ALTER TABLE trades DROP COLUMN fee_source;
+              PRAGMA user_version = 5;",
         )
         .unwrap();
         // 旧库确实拒北交所（否则本测试证明不了 CHECK 被放宽）
@@ -878,7 +894,7 @@ fn v5_db_rebuilds_mkt_check_and_accepts_bj() {
         );
         assert!(err.is_err(), "v5 老库应因 CHECK 拒绝 BJ：{err:?}");
     }
-    // 3) 重新打开 → 自动前进到 v6
+    // 3) 重新打开 → 自动前进到 CURRENT_VERSION（v6 表重建 + v7 增列）
     let s = Store::open(path_s).unwrap();
     assert_eq!(s.version().unwrap(), zimu_store::CURRENT_VERSION);
 
@@ -1195,6 +1211,7 @@ fn migrates_v3_db_to_current() {
         conn.execute_batch(
             "DROP TABLE chat_messages; DROP TABLE channel_bindings;
              ALTER TABLE advice_history DROP COLUMN discipline_refs;
+             ALTER TABLE trades DROP COLUMN fee_source;
              PRAGMA user_version = 3;",
         )
         .unwrap();
@@ -1208,5 +1225,214 @@ fn migrates_v3_db_to_current() {
     assert!(s.is_channel_bound("qq", "private:MIG").unwrap());
     let (rows, _) = s.chat_messages("web", 10, None).unwrap();
     assert_eq!(rows.len(), 1);
+    let _ = std::fs::remove_file(&path);
+}
+
+// ============================================================================
+// P7-T31 / ADR-0035：单笔费用覆盖（03 §3.1）。
+// 数字断言对齐 fixtures/golden 同例（fees-override-broker-zero / dil-cb-override-zero-fee），
+// 这里只验存储链把覆盖结果正确落库、读回，并且**不绕过任何既有校验**。
+// ============================================================================
+
+#[test]
+fn fee_override_records_source_and_recomputes_derivations() {
+    // TC1 + TC4 + P0-3：113071 智领转债中签缴款 10 张 @100，券商交割单三项全 0。
+    // 覆盖生效时 cash_delta / 摊薄成本 / fee_source 必须同时跟随（不存在「费用改了成本没改」）。
+    let s = seed_store(20000.0);
+    let r = s
+        .record_trade(&TradeRequest {
+            code: "113071".into(),
+            side: Side::Buy,
+            qty: 10,
+            price: 100.0,
+            note: "中签缴款".into(),
+            meta: Some(meta(("113071", "智领转债"), Kind::Cb, None, None)),
+            fees: Some(broker(0.0, 0.0, 0.0)),
+        })
+        .unwrap();
+    assert_eq!(r.preview.fee_detail.rule, FeeRule::Override);
+    assert_eq!(r.trade.fee, 0.0);
+    assert_eq!(r.trade.fee_commission, 0.0);
+    assert!((r.trade.cash_delta + 1000.0).abs() < 1e-9, "无费用则现金只减成交额");
+    assert_eq!(r.trade.fee_source, FeeSource::BrokerStatement);
+    assert!((r.holding_after.as_ref().unwrap().cost - 100.0).abs() < 1e-9, "摊薄成本 = 1000/10，不是 100.50");
+    assert!((s.account().unwrap().cash - 19000.0).abs() < 1e-9, "现金只减成交额，费用为 0");
+    // 读回面（get_trades 与 GET /api/trades 同源）
+    assert_eq!(s.trades(10).unwrap()[0].fee_source, FeeSource::BrokerStatement);
+}
+
+#[test]
+fn fee_override_absent_stays_model_estimate() {
+    // 同标的同参数、不给 `fees`：走内置缺省表（本批零行为变更，转债仍收最低 5 元），
+    // 来源标 model_estimate——与上例构成「0 与未配置可区分」的存储面对拍。
+    let s = seed_store(20000.0);
+    let r = s
+        .record_trade(&buy("113071", 10, 100.0, meta(("113071", "智领转债"), Kind::Cb, None, None)))
+        .unwrap();
+    assert_eq!(r.preview.fee_detail.rule, FeeRule::Default);
+    assert!((r.trade.fee - 5.0).abs() < 1e-9);
+    assert_eq!(r.trade.fee_source, FeeSource::ModelEstimate);
+    assert!((r.holding_after.as_ref().unwrap().cost - 100.5).abs() < 1e-9);
+    assert_eq!(s.trades(10).unwrap()[0].fee_source, FeeSource::ModelEstimate);
+}
+
+#[test]
+fn fee_override_does_not_bypass_validations() {
+    // TC7：费用参数不参与校验、也不绕过校验——四项判定顺序与升级前完全一致。
+    let s = seed_store(100_000.0);
+    // ① 非整手（转债 1 手 = 10 张）
+    let e = s.record_trade(&TradeRequest {
+        code: "113071".into(),
+        side: Side::Buy,
+        qty: 15,
+        price: 100.0,
+        note: String::new(),
+        meta: Some(meta(("113071", "智领转债"), Kind::Cb, None, None)),
+        fees: Some(broker(0.0, 0.0, 0.0)),
+    });
+    assert!(matches!(e, Err(RecordError::BadInput(_))), "整手校验必须仍拦：{e:?}");
+    // ② 越涨跌停（有昨收才拦；转债 ±20% → [8,12]，报 50 元）
+    let e = s.record_trade(&TradeRequest {
+        code: "113076".into(),
+        side: Side::Buy,
+        qty: 10,
+        price: 50.0,
+        note: String::new(),
+        meta: Some(NewHoldingMeta {
+            name: "测试转债".into(),
+            mkt: "SH".into(),
+            kind: Kind::Cb,
+            sector: String::new(),
+            prev: Some(10.0),
+            limit_pct: Some(20),
+        }),
+        fees: Some(broker(0.0, 0.0, 0.0)),
+    });
+    assert!(matches!(e, Err(RecordError::OutOfLimitRange { .. })), "涨跌停校验必须仍拦：{e:?}");
+    // ③ 现金不足（费用给 0 也照样不足）
+    let poor = seed_store(100.0);
+    let e = poor.record_trade(&TradeRequest {
+        code: "600000".into(),
+        side: Side::Buy,
+        qty: 100,
+        price: 10.0,
+        note: String::new(),
+        meta: Some(meta(("600000", "测试股"), Kind::Stock, None, None)),
+        fees: Some(broker(0.0, 0.0, 0.0)),
+    });
+    assert!(matches!(e, Err(RecordError::InsufficientCash { .. })), "现金校验必须仍拦：{e:?}");
+    // ④ 卖出超持仓
+    s.record_trade(&buy("600000", 100, 10.0, meta(("600000", "测试股"), Kind::Stock, None, None)))
+        .unwrap();
+    let e = s.record_trade(&TradeRequest {
+        code: "600000".into(),
+        side: Side::Sell,
+        qty: 200,
+        price: 10.0,
+        note: String::new(),
+        meta: None,
+        fees: Some(broker(0.0, 0.0, 0.0)),
+    });
+    assert!(matches!(e, Err(RecordError::BadInput(_))), "可卖数量校验必须仍拦：{e:?}");
+    assert_eq!(s.holdings().unwrap().len(), 1, "四笔全拒，账本零写入");
+    assert_eq!(s.trades(10).unwrap().len(), 1);
+}
+
+#[test]
+fn fee_override_negative_rejected() {
+    // 03 §3.1 第 4 条：负费用拒绝（NaN 同形状一并挡，`!(v >= 0.0)` 守卫）
+    let s = seed_store(100_000.0);
+    let e = s.record_trade(&TradeRequest {
+        code: "600000".into(),
+        side: Side::Buy,
+        qty: 100,
+        price: 10.0,
+        note: String::new(),
+        meta: Some(meta(("600000", "测试股"), Kind::Stock, None, None)),
+        fees: Some(broker(-0.01, 0.0, 0.0)),
+    });
+    let msg = match e {
+        Err(RecordError::BadInput(m)) => m,
+        other => panic!("负费用应被拒为 BadInput，实得 {other:?}"),
+    };
+    assert!(msg.contains("费用不能为负"), "话术应点名问题项：{msg}");
+    assert!(s.trades(10).unwrap().is_empty());
+}
+
+#[test]
+fn fee_override_far_from_estimate_warns_without_blocking() {
+    // TC11：覆盖合计与缺省表估算差超阈值（max(10 元, 成交额 1%)）→ 非拦截提示；
+    // 差在阈值内（小额固定费差异）不得刷屏。
+    let s = seed_store(100_000.0);
+    let r = s
+        .record_trade(&TradeRequest {
+            code: "600000".into(),
+            side: Side::Buy,
+            qty: 100,
+            price: 10.0,
+            note: String::new(),
+            meta: Some(meta(("600000", "测试股"), Kind::Stock, None, None)),
+            fees: Some(broker(100.0, 0.0, 0.0)),
+        })
+        .unwrap();
+    assert!(
+        r.preview.warnings.iter().any(|w| w.contains("请再核一遍交割单读数")),
+        "差异超阈值须提示：{:?}",
+        r.preview.warnings
+    );
+    // 同标的给一个贴近估算的费用（5.01 → 5.02）：差 0.01 < 阈值，不应出提示
+    let s2 = seed_store(100_000.0);
+    let r2 = s2
+        .record_trade(&TradeRequest {
+            code: "600000".into(),
+            side: Side::Buy,
+            qty: 100,
+            price: 10.0,
+            note: String::new(),
+            meta: Some(meta(("600000", "测试股"), Kind::Stock, None, None)),
+            fees: Some(broker(5.01, 0.0, 0.0)),
+        })
+        .unwrap();
+    assert!(r2.preview.warnings.is_empty(), "差在阈值内不得刷屏：{:?}", r2.preview.warnings);
+}
+
+#[test]
+fn v7_migration_backfills_semantics_not_rows() {
+    // TC8 + 需求 §7.1/§7.2：v6 老库升级后历史行费用逐位不变、列零回填（NULL 读回落 model_estimate）
+    let dir = std::env::temp_dir().join(format!("zimu-store-v7-{}", std::process::id()));
+    let _ = std::fs::create_dir_all(&dir);
+    let path = dir.join("v7.db");
+    let _ = std::fs::remove_file(&path);
+    let path_s = path.to_str().expect("临时路径是合法 UTF-8");
+    let before;
+    {
+        let s = Store::open(path_s).unwrap();
+        s.set_account(&AccountRow { cash: 20000.0, ..AccountRow::default() }).unwrap();
+        // 形状：低额买入（500 @9.05）→ 佣金被最低值托底、过户费 0.04525 带长尾小数，
+        // 逐位不变要比的就是这条尾数
+        s.record_trade(&buy("600000", 500, 9.05, meta(("600000", "测试股"), Kind::Stock, None, None)))
+            .unwrap();
+        before = s.trades(10).unwrap().remove(0);
+    }
+    {
+        let conn = rusqlite::Connection::open(&path).unwrap();
+        conn.execute_batch("ALTER TABLE trades DROP COLUMN fee_source; PRAGMA user_version = 6;")
+            .unwrap();
+    }
+    let s = Store::open(path_s).unwrap();
+    assert_eq!(s.version().unwrap(), zimu_store::CURRENT_VERSION);
+    let after = s.trades(10).unwrap().remove(0);
+    // 逐位不变（to_bits 对比，不用容差——回归的是「没被改动」而非「算得对」）
+    assert_eq!(after.fee.to_bits(), before.fee.to_bits());
+    assert_eq!(after.fee_commission.to_bits(), before.fee_commission.to_bits());
+    assert_eq!(after.fee_transfer.to_bits(), before.fee_transfer.to_bits());
+    assert_eq!(after.cash_delta.to_bits(), before.cash_delta.to_bits());
+    assert_eq!(after.realized, before.realized);
+    assert_eq!(after.fee_source, FeeSource::ModelEstimate, "NULL 语义补齐为 model_estimate");
+    let raw: Option<String> = rusqlite::Connection::open(&path)
+        .unwrap()
+        .query_row("SELECT fee_source FROM trades WHERE id=1", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(raw, None, "历史行不做数据回填");
     let _ = std::fs::remove_file(&path);
 }

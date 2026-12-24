@@ -19,7 +19,7 @@ use rusqlite::{params, Connection};
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 use zimu_domain::dilution::{apply_trade, ApplyTradeInput, TradeOutcome};
-use zimu_domain::fees::{fee, FeeBreakdown, FeeInput};
+use zimu_domain::fees::{fee, FeeBreakdown, FeeInput, FeeSource, FeesOverride};
 use zimu_domain::lot::{lot_size, price_decimals, validate_qty, QtyReason};
 use zimu_domain::price_limit::{limit_prices, validate_price};
 use zimu_domain::recalc::{recalc, Agg, Holding, PerHolding, PortfolioInput};
@@ -29,7 +29,9 @@ use zimu_domain::{Kind, Side};
 /// 永不修改已发布版本的 SQL——迁移只前进（P4-T2 迁移机制约定）。
 /// v6（ADR-0027，2026-11-30）是**首个非纯增列迁移**：SQLite 不能 ALTER CHECK，
 /// 放宽 `mkt` 取值域只能重建表（新表 → INSERT SELECT → DROP → RENAME，同一事务内）。
-pub const CURRENT_VERSION: i64 = 6;
+/// v7（ADR-0035，2026-12-24）回到纯增列：`trades.fee_source` 记录费用数字来源，
+/// 历史行 NULL 读回落 `model_estimate`（v5 `discipline_refs` 同款兜底，零回填）。
+pub const CURRENT_VERSION: i64 = 7;
 
 const MIGRATIONS: &[(i64, &str)] = &[(
     1,
@@ -252,6 +254,17 @@ DROP TABLE watchlist;
 ALTER TABLE watchlist_v6 RENAME TO watchlist;
 "#,
     ),
+    (
+        7,
+        r#"
+-- ADR-0035 / 03 §3.1（2026-12-24，P7-T31）：费用数字来源留痕。
+-- 纯增列（v5 discipline_refs 先例）：可空、不回填、历史行语义 = model_estimate
+-- （读回兜底在 trades() 的映射里，账本只增不改——需求 §7.1/§7.2）。
+-- 只存 source 不存 rule：rule 是「怎么算出来的」计算时属性，历史行不重算，
+-- source 已足够回答「这个数是券商给的还是我估的」。
+ALTER TABLE trades ADD COLUMN fee_source TEXT;
+"#,
+    ),
 ];
 
 // ============================================================================
@@ -279,6 +292,25 @@ fn side_str(s: Side) -> &'static str {
     match s {
         Side::Buy => "buy",
         Side::Sell => "sell",
+    }
+}
+
+/// `fee_source` 入库字符串（与 serde snake_case 同形，03 §3.1 枚举词汇表）
+fn fee_source_str(s: FeeSource) -> &'static str {
+    match s {
+        FeeSource::ModelEstimate => "model_estimate",
+        FeeSource::BrokerStatement => "broker_statement",
+        FeeSource::UserInput => "user_input",
+    }
+}
+
+/// 历史行 NULL 与未知词汇一律落 `model_estimate`（v7 零回填的读回兜底；
+/// 与 v5 `discipline_refs` 的 NULL → [] 同款处理，API 消费面永远拿到枚举）
+fn fee_source_from(s: Option<&str>) -> FeeSource {
+    match s {
+        Some("broker_statement") => FeeSource::BrokerStatement,
+        Some("user_input") => FeeSource::UserInput,
+        _ => FeeSource::ModelEstimate,
     }
 }
 
@@ -336,6 +368,8 @@ pub struct TradeRow {
     pub cash_delta: f64,
     pub realized: Option<f64>,
     pub note: String,
+    /// 费用数字来源（03 §3.1）。历史行 NULL → `model_estimate`（v7 零回填）
+    pub fee_source: FeeSource,
 }
 
 // ============================================================================
@@ -367,6 +401,11 @@ pub struct TradeRequest {
     pub note: String,
     /// 首笔建仓必带；标的已存在于 holdings 时可省略
     pub meta: Option<NewHoldingMeta>,
+    /// 券商实收整包覆盖（03 §3.1）：缺省 = 按缺省表/配置档推算。
+    /// **来源随本字段一起给**（`fees.source`），顶层不设 `fee_source`——
+    /// 整包覆盖的自洽要求，不给「三项部分覆盖 + 单一来源」的混合态留入口。
+    #[serde(default)]
+    pub fees: Option<FeesOverride>,
 }
 
 /// 试算预览（抽屉「预估」区的数据源；与原型 `holdings.html` calc() 同构）
@@ -590,13 +629,15 @@ impl Store {
     pub fn trades(&self, limit: i64) -> Result<Vec<TradeRow>> {
         let mut stmt = self.conn.prepare(
             "SELECT id, ts, code, name, kind, side, qty, price, amount, fee,
-                    fee_commission, fee_stamp, fee_transfer, cash_delta, realized, note
+                    fee_commission, fee_stamp, fee_transfer, cash_delta, realized, note,
+                    fee_source
              FROM trades ORDER BY id DESC LIMIT ?1",
         )?;
         let rows = stmt
             .query_map(params![limit], |r| {
                 let kind_s: String = r.get(4)?;
                 let side_s: String = r.get(5)?;
+                let fee_source_s: Option<String> = r.get(16)?;
                 Ok(TradeRow {
                     id: r.get(0)?,
                     ts: r.get(1)?,
@@ -618,6 +659,7 @@ impl Store {
                     cash_delta: r.get(13)?,
                     realized: r.get(14)?,
                     note: r.get(15)?,
+                    fee_source: fee_source_from(fee_source_s.as_deref()),
                 })
             })?
             .collect::<Result<Vec<_>, _>>()?;
@@ -802,13 +844,15 @@ impl Store {
             };
             tx.execute(
                 "INSERT INTO trades (ts,code,name,kind,side,qty,price,amount,fee,fee_commission,
-                   fee_stamp,fee_transfer,cash_delta,realized,note,holding_code)
-                 VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16)",
+                   fee_stamp,fee_transfer,cash_delta,realized,note,holding_code,fee_source)
+                 VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17)",
                 params![
                     ts, req.code, holding_name_for(&row_state),
                     kind_str(row_kind(&row_state)), side_str(req.side), req.qty, req.price,
                     fd.amount, fd.total, fd.commission, fd.stamp_tax, fd.transfer_fee,
-                    cash_delta, outcome.realized, req.note, req.code
+                    cash_delta, outcome.realized, req.note, req.code,
+                    // 来源落库（03 §3.1）：缺省路径写 model_estimate，覆盖路径写覆盖自带值
+                    fee_source_str(fd.source)
                 ],
             )
             .map_err(|e| RecordError::BadInput(format!("写入流水失败：{e}")))?;
@@ -833,6 +877,7 @@ impl Store {
                     cash_delta,
                     realized: outcome.realized,
                     note: req.note.clone(),
+                    fee_source: fd.source,
                 },
                 holding_after,
                 removed,
@@ -864,6 +909,29 @@ impl Store {
         #[allow(clippy::neg_cmp_op_on_partial_ord)]
         if !(req.price > 0.0) {
             return Err(RecordError::BadInput("委托价格必须大于 0".into()));
+        }
+        // 覆盖必须自带**实收**来源（03 §3.1 第 1 条）：`model_estimate` 走的是计算路径，
+        // 出现在 `fees` 里说明调用方把「估算」和「实收」混成一层，直接拒比默许更安全。
+        if let Some(o) = req.fees {
+            if o.source == FeeSource::ModelEstimate {
+                return Err(RecordError::BadInput(
+                    "覆盖费用必须标明实收来源（券商交割单 / 主人口述）".into(),
+                ));
+            }
+        }
+        // 覆盖费用负值拒绝（03 §3.1 第 4 条）。`!(x >= 0.0)` 与上方价格守卫同款 NaN 形状：
+        // NaN 时否定式为真 → 一并拒（JSON 不产 NaN，但直接调用 store 的测试与 CLI 会）。
+        if let Some(o) = req.fees {
+            #[allow(clippy::neg_cmp_op_on_partial_ord)]
+            for (label, v) in [
+                ("佣金", o.commission),
+                ("印花税", o.stamp_tax),
+                ("过户费", o.transfer_fee),
+            ] {
+                if !(v >= 0.0) {
+                    return Err(RecordError::BadInput(format!("费用不能为负：{label}")));
+                }
+            }
         }
         let existing = self.holding_of(&req.code)?;
         let bad = |m: String| Err::<(SimPreview, RowState), RecordError>(RecordError::BadInput(m));
@@ -931,6 +999,9 @@ impl Store {
             side: req.side,
             qty: req.qty as f64,
             price: req.price,
+            // 品种×市场档由 P7-T32 的 fee_profiles 表供给；本批恒 None → 内置缺省表（03 §3）
+            profile: None,
+            fees: req.fees,
         });
         let outcome = apply_trade(&ApplyTradeInput {
             kind,
@@ -941,6 +1012,8 @@ impl Store {
             cost,
             cash: account_cash,
             others_mv,
+            profile: None,
+            fees: req.fees,
         });
         if outcome.insufficient_cash {
             return Err(RecordError::InsufficientCash {
@@ -955,6 +1028,28 @@ impl Store {
         let lot = zimu_domain::lot::lot_size(kind);
         if held > 0 && held % lot != 0 {
             warnings.push(format!("当前持仓含非整手部分（{held}），送股/转股产生，卖出可整手分批或一次性全卖"));
+        }
+        // 覆盖合计与缺省表估算差超阈值 → **非拦截**提示（03 §3.1 第 3 条：费用是既成事实，
+        // 不拒绝落账，但把手抖（5.00 写成 0.05 一类）摆在收据前让模型复述）。
+        // 阈值 = max(10 元, 成交额 1%)：小额固定费、大额比例费，两头都不误报。
+        if req.fees.is_some() {
+            let est = fee(FeeInput {
+                kind,
+                side: req.side,
+                qty: req.qty as f64,
+                price: req.price,
+                profile: None,
+                fees: None,
+            });
+            let gap = (fee_detail.total - est.total).abs();
+            if gap > (fee_detail.amount * 0.01).max(10.0) {
+                warnings.push(format!(
+                    "费用按券商实收录入 {} 元，与按缺省表估算的 {} 元相差 {} 元，请再核一遍交割单读数（不影响落账）",
+                    zimu_domain::fmt::grouped(fee_detail.total, 2),
+                    zimu_domain::fmt::grouped(est.total, 2),
+                    zimu_domain::fmt::grouped(gap, 2),
+                ));
+            }
         }
         Ok((
             SimPreview {

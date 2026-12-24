@@ -310,7 +310,7 @@ cargo test -p zimu-agent --test scheduler   # 9 项（全离线，FakeApi + 注�
 | 端点 | 说明 |
 |---|---|
 | `GET /api/holdings` | 组合全景：存储行 + `recalc()` 的逐笔派生（`per`）与汇总（`agg`）、账户现金 |
-| `POST /api/holdings/trade` | `{"code","side":"buy\|sell","qty","price","note","meta":{...}}` → 201 收据（trade 行 + 变动后持仓 + 试算预览 + warnings）；卖出与已有标的加仓可不带 `meta` |
+| `POST /api/holdings/trade` | `{"code","side":"buy\|sell","qty","price","note","meta":{...},"fees":{"commission","stamp_tax","transfer_fee","source"}}` → 201 收据（trade 行 + 变动后持仓 + 试算预览 + warnings）；卖出与已有标的加仓可不带 `meta`；`fees` 可选但**必须整包**（三项 + 实收来源 `broker_statement\|user_input`，缺项 400、负值 400、半包 400，03 §3.1）|
 | `PUT /api/holdings/{code}` | **直接维护 upsert**（ADR-0009 / 03 §13 快照校正）：`{"name","mkt","kind","sector","shares","cost","limit_pct"?,"note"?}` → 200 维护后组合全景。整行覆盖、允许奇零股、跳过 lot/涨跌停（校正不是委托）；**不动现金、不写 trades**，留痕进 `holding_edits`；与现有行逐位一致 = 幂等 no-op；代码非 6 位/市场码非法/shares<1/cost<0 → 400 |
 | `DELETE /api/holdings/{code}` | **直接删除**：→ 200 删除后组合全景。trades 历史保留、累计已实现不回滚、现金不动；不存在 → 404 `no_holding` |
 | `GET /api/holding_edits?limit=N` | 维护留痕（最新在前，默认 50 上限 200）：op = create/update/delete + before/after 行快照 + note（「维护记录」卡数据源；交易录入不产生本表记录） |
@@ -425,6 +425,13 @@ CHECK 由 `SH|SZ` 放宽到 `SH|SZ|BJ`（北交所完整支持）。SQLite 不�
 验收 `v5_db_rebuilds_mkt_check_and_accepts_bj`：先断言合成 v5 老库确实因 CHECK 拒 BJ，
 再重开 → 版本前进到 v6 + 旧行逐字段保留（含 `price`/`prev`/`limit_pct`/`added_at`）+ 现金不动 +
 BJ 三条写入路径（直接维护 / 自选 / 交易建仓）全通。
+**v7（ADR-0035，2026-12-24）回到纯增列**：`trades.fee_source`（`model_estimate\|broker_statement\|user_input`）
+记费用数字来源。可空 + **零回填**：历史行 NULL 读回兜底为 `model_estimate`（v5 `discipline_refs` 的
+NULL → `[]` 同款处理，API 消费面永远拿到枚举）；账本只增不改，老行那些数当时就是这么算的（03 §3.1）。
+`rule`（default/profile/override）**不落库**——它是计算时属性，历史行不重算，`fee_source` 已足够回答
+「这数是券商给的还是我估的」。**回卷纪律**：三个「合成老库降版重开」测试的回卷批次必须补
+`ALTER TABLE trades DROP COLUMN fee_source`（否则重放 v7 撞 duplicate column）——加版迁移一律照此同步。
+旧代码读 v7 库安全（`trades()` 用显式列清单）⇒ 回滚只回代码不回 DB。
 
 迁移机制：`PRAGMA user_version` 逐版前进，每版一个事务；已发布版本的 SQL 永不修改，
 新迁移在 `MIGRATIONS` 尾部追加。rusqlite 版本必须与 robit-agent 对齐（0.43，随
@@ -805,8 +812,8 @@ crates/zimu-agent/          agent 应用层（P4-T6/T7）：领域工具 + Skill
 crates/zimu-agent-cli/      Agent 调试 REPL（P2-T2 起；P4-T6 与 server 同工具面/Skill）
 crates/zimu-domain/         领域纯函数库（P3-T3）：lot/fees/dilution/recalc/discipline/perf/bench（P7-T10 基准对齐）/vol_synth/price_limit/advice（P4-T6 打分）/alert（P4-T7 预警判定）
                             └─ tests/golden.rs     黄金向量 runner（读仓库根 fixtures/golden/，11 组 126 用例）
-crates/zimu-store/          存储层（P4-T1/T2/T7 + B13 + ADR-0009）：SQLite 八表（v2 增 watchlist，v3 增 holding_edits 维护留痕）+ user_version 迁移 + 录入事务 + 直接维护（upsert_holding/remove_holding/holding_edits——快照校正：不动现金、不写 trades、留痕同事务、幂等 no-op）+ 行情回写（apply_quotes）+ 建议留档（insert/finalize/list_advice，P4-T6）+ 预警/快照/推送日志（insert_alert/alert_exists_on 去重/mark_alert_done、upsert_equity_snapshot 幂等/from_agg、insert_push_log，P4-T7）+ 自选 CRUD（add/remove/watchlist，upsert 幂等）
-                            └─ tests/store.rs      46 项集成测试（含重启不丢数据、COALESCE 回写、留档数字不可经文案回填改写、预警同日去重与归档、快照 upsert 幂等、watchlist upsert/校验（含 BJ 入账，ADR-0027）、直接维护六项（奇零股/幂等/行情字段保留/三不动/删除留痕/坏输入）、v1→v2 与 v5→v6 表重建迁移）
+crates/zimu-store/          存储层（P4-T1/T2/T7 + B13 + ADR-0009）：SQLite 十表（v2 增 watchlist，v3 增 holding_edits 维护留痕，v4 增 chat_messages/channel_bindings；v5/v7 纯增列）+ user_version 迁移 + 录入事务 + 直接维护（upsert_holding/remove_holding/holding_edits——快照校正：不动现金、不写 trades、留痕同事务、幂等 no-op）+ 行情回写（apply_quotes）+ 建议留档（insert/finalize/list_advice，P4-T6）+ 预警/快照/推送日志（insert_alert/alert_exists_on 去重/mark_alert_done、upsert_equity_snapshot 幂等/from_agg、insert_push_log，P4-T7）+ 自选 CRUD（add/remove/watchlist，upsert 幂等）+ 费用覆盖（TradeRequest.fees 整包透传 domain，fee_source 落库，ADR-0035）
+                            └─ tests/store.rs      51 项集成测试（含重启不丢数据、COALESCE 回写、留档数字不可经文案回填改写、预警同日去重与归档、快照 upsert 幂等、watchlist upsert/校验（含 BJ 入账，ADR-0027）、直接维护六项（奇零股/幂等/行情字段保留/三不动/删除留痕/坏输入）、v1→v2 与 v5→v6 表重建迁移、费用覆盖六项（派生跟随/来源读回/整包与负值拒/四项校验不被绕过/差值警告/ v7 迁移逐位不变））
 crates/zimu-market/         行情适配器（P4-T4）：sidecar 唯一消费入口
                             ├─ client.rs         MarketApi trait（注入点）+ HttpMarketClient（错误三分类映射）
                             ├─ models.rs         类型化契约（quote/kline/cb_list/calendar/healthz/错误体）
