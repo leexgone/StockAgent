@@ -61,7 +61,7 @@ docs/              规格与工程规范（编号即阅读顺序，索引 `docs/
 
 **技术形态（ADR-0005 定案：Rust + robit 基建 / React + Vite 前端 / Python 行情 sidecar；0002/0003 已被其取代）**
 - `design/` 原型保持零构建（不引入打包器、框架、CDN、npm 包），已冻结：任何界面/规格改动走 `frontend/` 与 `docs/`。
-- `design/` 原型只用演示样本；**真实持仓、券商账户数据、任何 API key 永不入库**。真实行情自 P2 起经 datafetch sidecar 进入。
+- `design/` 原型只用演示样本（与 `fixtures/api/`、测试夹具那组**合成基线**同源：`600519` / `128136` / `290,362.30` / `1,437.00`，别当真实数据、也别拿它们去"脱敏"）。入库红线按可执行口径写（`07` B24，2026-12-25 拍板）：**账户级汇总数字（现金余额 / 总资产 / 仓位权重）、券商对账单原件、成串持仓名单、任何 API key 永不入库**；**单标的代码可入库**——讲清「哪只票触发哪个口径」离不开它，行情与交易规则本身是公开信息。区分线 = 是否构成组合画像：一只标的说明一条规则，一串标的就是一份仓位表（要写就改「十只标的」并注明判据在卷内 `push_log` 可复现）。真实行情自 P2 起经 datafetch sidecar 进入。
 - 前端版本基准对齐 robit-gui（React 19 / Vite 6 / TS 5.6），后端 crate 版本对齐 robit workspace；**升级前先想两边**。
 - **与 robit 共同演进**：框架级缺口先改 robit（`E:\Github\robit`，改动保持通用性、走它自己的发布流程），子木只消费其 crates.io 正式版（开发期可临时改回 git tag/rev pin）；痛点记入 `docs/07-backlog.md` **R 系列**，**不要写绕过 robit trait 的补丁**，领域逻辑不渗进 robit。当前消费 `robit-ai/robit-agent/robit-web/robit-chatbot/robit-qq/robit-wechat/robit-feishu = "0.17.0"`（单一真值 `backend/Cargo.toml`；`rusqlite` 对齐 0.43）。十轮回路的逐版落地内容、子木适配面与连带影响**记在 `07` R 系列与对应 ADR（0011/0014/0017/0021/0022/0030/0031/0032/0033 等），本文件不抄**；升级时的典型迁移形状 = 穷举 match 补臂 + 测试配置结构体补字段 + rusqlite 连带；**robit 给 trait 新增默认方法时，子木的装饰器 `BoundOnly` 不逐方法转发即静默 no-op（caps 宣称支持、灯却不亮，`07` R19 / ADR-0032）——新增转发必配守卫测试**（同族的另一面：默认方法**早已存在**而装饰器从未转发，`send_message_best_effort` / `hint_policy` 即此例，ADR-0033 D7——新通道到货前先过一遍默认方法清单；这条纪律的正面兑现 = robit 0.14.0 把 `supports_typing` 翻位后飞书徽章**零接线代码**即亮，只剩一枚 caps 钉子）。**0.17.0 起消费子智能体**（ADR-0034）：缺省开启、`[app.subagent] enabled` 一键关，开关三入口同源（IM 由 `ChatbotManager` 读自持配置自动接线，Web/CLI 经 `AgentCore::subagent_context()`——判定只走 `resolve_subagent_enabled`，**不手抄缺省方向**）；**委派面在注册表层收窄为只读七件**（单源 `assembly.rs::CHILD_TOOLS`，写账本 / 自选 / 文件 / shell 一律不下放：子看不到对话、且 robit 给子用的是内置人格、绕过 `AGENTS.md`，ADR-0012/0014 的纪律在子那一端不成立），裁剪走 registry 而非扣句柄（后者 = 模型「看得见、必失败」）；`SubagentUpdate` 是过程帧、不入 Web 档案（ADR-0011 通知帧不落档）。上游注入的 `## Subagents` 提示词段与本机裁剪不同源 = 已挂 `07` R25。另两条连带：0.16.0 起 robit edition 2024 + `rust-version = 1.91`（构建门槛，非 API 破坏）；0.15.0 起提示词 `AGENTS.md` 优先而旧名 `agent.md` 兼容——**同一目录不得出现第二份人格文件**，新增 `AGENTS.md` 会静默压过 `backend/.robit/prompts/agent.md`。
 - **会话真值在服务端、通道独立**（ADR-0011）：Web 会话档案 = `zimu.db` 的 `chat_messages`（先落库再注入；复活只回灌 user/assistant 文本对，**工具轨迹存档不回灌**——陈旧数字不进上下文；thinking 与通知两处都不入档），IM 会话历史归 robit 自持库；localStorage 只是不可达时的只读降级缓存。多通道 = 共享 `AgentCore` 三 Arc + 各通道自己的 Agent 实例（一个 Frontend 只能挂一个 Agent 的框架事实）；**能力面渠道无关（嘴不同手相同）、会话按通道独立**。
@@ -119,7 +119,7 @@ Docker 双镜像 + compose 一键起：`ghcr.io/leexgone/zimu`（server + 前端
 
 - 分支：`main` 主干，功能 `feat/<简述>`、修复 `fix/<简述>`。
 - Commit message 用 Conventional Commits + 中文正文：`docs: 补业务口径手册，固定费用与仓位分母口径` / `fix(holdings): 涨跌停校验按板块区分 10%/20%`。
-- 不要提交：`.env`、密钥（微信 AppID/Token/Webhook、行情源 key）、券商对账单、真实持仓导出。`.gitignore` 已覆盖，改动时注意别放宽这些规则（`**/.robit/*` 含 wechat-state.json 勿加豁免）。
+- 不要提交：`.env`、密钥（微信 AppID/Token/Webhook、行情源 key）、券商对账单、真实持仓导出——**成串持仓名单与账户级余额属此列，单标的代码不属**（口径全文 `07` B24）。`.gitignore` 已覆盖，改动时注意别放宽这些规则（`**/.robit/*` 含 wechat-state.json 与 `memory/` 勿加豁免）。
 - **只在被要求时 commit / push。**
 
 ## 决策与技术选型怎么推进
